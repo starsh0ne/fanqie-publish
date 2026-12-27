@@ -1202,7 +1202,7 @@ async function waitForPublishModel(page, cfg, i18n) {
       await page.waitForSelector(sel, { timeout: 15000 });
       return 'selector';
     } catch (e2) {
-      const err = new Error(qm.pageNotReady || 'page not ready');
+      const err = new Error(fill(qm.pageNotReady || 'page not ready', { r: String((e2 && e2.message) || e2) }));
       err.code = 'page-not-ready';
       throw err;
     }

@@ -229,7 +229,7 @@ function isFatalBrowserError(r, firstError) {
     (r && r.data && (r.data.message || r.data.error || r.data.action)) || '',
     firstError ? String(firstError.message || firstError) : ''
   ].join(' ');
-  return /Browser was not found|executablePath|Could not find Chrome|Failed to launch|\u7f3a\u5c11\u6d4f\u89c8\u5668\u9a71\u52a8|puppeteer/i.test(text);
+  return /Browser was not found|executablePath|Could not find Chrome|Failed to launch|cookies \u5df2\u5931\u6548|\u4f1a\u8bdd\u5df2\u5931\u6548|\u7f3a\u5c11\u6d4f\u89c8\u5668\u9a71\u52a8|puppeteer/i.test(text);
 }
 
 /* The MCP success signal: explicit action or a growing published count. */

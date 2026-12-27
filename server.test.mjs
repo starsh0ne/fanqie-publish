@@ -386,8 +386,9 @@ function get(p) { return fetch(BASE + p).then(function (r) { return r.json(); })
   assert.equal(prog.lastChapterNo, 10);
   console.log('PASS progress corrected for chapter 10');
 
-  /* Read-only online calibration: resume must be online count + 1. */
-  if (fs.existsSync(path.join(process.cwd(), 'publish-session.json'))) {
+  /* Optional live online calibration (author's real session only): opt in with
+   * FANQIE_TEST_LIVE_CALIBRATION=1 so a fresh clone never hits the live API. */
+  if (process.env.FANQIE_TEST_LIVE_CALIBRATION === '1') {
     const calPort = 18775;
     const calBase = 'http://127.0.0.1:' + calPort;
     const calChild = spawn(process.execPath, ['server.mjs'], {
