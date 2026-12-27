@@ -108,9 +108,12 @@ function saveCfg(c) { jwrite(R.configPath, c); }
 function platformOf(v) { return v === 'qidian' ? 'qidian' : 'fanqie'; }
 
 const realQidianConfigPath = path.join(__dirname, 'qidian-config.json');
+const exampleQidianConfigPath = path.join(__dirname, 'qidian-config.example.json');
 const seedQ = fs.existsSync(realQidianConfigPath)
   ? jread(realQidianConfigPath)
-  : { platform: 'qidian', book_url: '', cbid: '' };
+  : (fs.existsSync(exampleQidianConfigPath)
+    ? jread(exampleQidianConfigPath)
+    : { platform: 'qidian', book_url: '', cbid: '' });
 const mockQDir = path.join(mockDir, 'qidian');
 fs.mkdirSync(mockQDir, { recursive: true });
 const RQ = {
@@ -128,7 +131,13 @@ if (MOCK) {
   jwrite(RQ.progressPath, { completed: [], auditPending: [], failed: [], paused: null });
   try { fs.unlinkSync(RQ.sessionPath); } catch (e) { /* no session yet */ }
 }
-function getQCfg() { return jread(RQ.configPath); }
+/* qidian-config.json is optional before the first save: fall back to the
+ * example template so switching platform never 500s on a fresh ZIP. */
+function getQCfg() {
+  return fs.existsSync(RQ.configPath)
+    ? jread(RQ.configPath)
+    : JSON.parse(JSON.stringify(seedQ));
+}
 function saveQCfg(c) { jwrite(RQ.configPath, c); }
 function getQProgress() {
   return fs.existsSync(RQ.progressPath)
@@ -504,7 +513,12 @@ function loginWindow(cfg) {
 }
 async function launchBrowser(det, cfg, extra) {
   const win = loginWindow(cfg);
-  const puppeteer = (await import('puppeteer-core')).default;
+  let puppeteer;
+  try {
+    puppeteer = (await import('puppeteer-core')).default;
+  } catch (e) {
+    throw new Error('缺少浏览器驱动依赖 puppeteer-core，请在项目目录执行 npm install 后重启面板：' + String((e && e.message) || e));
+  }
   return puppeteer.launch(Object.assign({
     executablePath: det.path,
     headless: false,

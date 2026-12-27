@@ -1,6 +1,6 @@
 # fanqie-publish 使用说明操作手册与约束规范
 
-> 适用版本：v1.0.1（v1.0.0 冻结基线 + 开箱即用修复）
+> 适用版本：v1.0.2（v1.0.0 冻结基线 + 开箱即用与登录/平台切换修复）
 > 适用平台：番茄小说（fanqienovel.com）、起点中文网（write.qq.com）
 > 阅读对象：首次克隆本仓库、没有任何前置上下文的使用者。按本文从环境安装到真实发布逐步执行即可，无需阅读源码或历史开发日志。
 >
@@ -28,8 +28,8 @@
 
 | 依赖 | 要求 | 说明 |
 |---|---|---|
-| Node.js | >= 20（推荐 22 LTS） | 运行所有 `.mjs` 脚本与本地面板 |
-| npm | 随 Node 安装 | `npm install` 拉取 `fanqie-autopub-mcp` 与 `puppeteer-core` 依赖 |
+| Node.js | >= 22.12（推荐 22 LTS） | 运行所有 `.mjs` 脚本与本地面板；`puppeteer-core@25` 要求 >=22.12 |
+| npm | 随 Node 安装 | `npm install` 直接安装 `fanqie-autopub-mcp` 与 `puppeteer-core`（均为正式依赖，不会被当作可选依赖跳过） |
 | 浏览器 | 本机 Chrome 或 Edge | 扫码登录与真实浏览器填表；按 `FANQIE_CHROME_PATH` → 配置 `chrome_path` → 标准安装路径自动探测 |
 | 平台账号 | 番茄作者账号 / 起点作者账号 | 需已有**已创建的空书**，本工具不负责建书 |
 | Python / Git | 可选 | 仅用于跨 Agent 交接协议 |
@@ -383,7 +383,9 @@ node -e "const fs=require('fs');for(const f of ['config.example.json','qidian-co
 |---|---|
 | 预检报 `gaps` / `duplicateTitle` / `shortSuffix` | 章号不连续、标题或后缀重复、后缀不足 2 字；按第 2 节修正源文件，或用 `title-overrides.json` 映射重复后缀 |
 | 提取正文里残留元信息 / 正文为空 | 缺少独立一行的 `【第N章 完】`，或标记写成中文数字/附带了其他文字；严格按 `【第N章 完】` 补上 |
-| 面板报 `ENOENT ... extracted/report.json` 或无法切换平台（v1.0.0 旧问题） | 升级到 v1.0.1；面板已自动按需生成报告。若仍失败，检查 `chapter_dir` 是否存在并含 `.md`/`.txt`，或手动执行 `node preflight.mjs > extracted/report.json` |
+| 扫码登录报 `Cannot find package 'puppeteer-core'` | v1.0.1 及以前 `puppeteer-core` 只是 MCP 的可选依赖，Node/npm 可能跳过安装；升级到 v1.0.2（已列为直接依赖），在项目目录执行 `npm install` 后重启面板；Node 需 >= 22.12 |
+| 切到起点后下拉框弹回番茄、提示 `undefined` 或请求仍打番茄登录页 | v1.0.1 及以前缺少 `qidian-config.json` 时 `/api/status` 报错导致回退；v1.0.2 已自动回退到示例模板，且切换失败不再伪装回番茄。若仍报错，按日志提示执行 `npm install` 并重启面板 |
+| 面板报 `ENOENT ... extracted/report.json` 或无法切换平台（v1.0.0 旧问题） | 升级到 v1.0.1+；面板已自动按需生成报告。若仍失败，检查 `chapter_dir` 是否存在并含 `.md`/`.txt`，或手动执行 `node preflight.mjs > extracted/report.json` |
 | `node publish.mjs` 报找不到 `extracted/report.json` | 命令行发布前先执行 `node extract.mjs CH-001.md` 与 `node preflight.mjs > extracted/report.json`（面板无需此步） |
 | 中文目录乱码或找不到目录 | 中文路径不要放命令行，写进 UTF-8 的 `config.json` 的 `chapter_dir`；命令行只传 ASCII 文件名 |
 | 扫码后提示「未获取 CSRF Token」 | 未完成扫码或未触发带 token 的请求；等页面完全加载后重新扫码，不要改为验证码登录 |

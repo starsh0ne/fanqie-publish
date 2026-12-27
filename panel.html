@@ -205,6 +205,7 @@ function setBadge(valid,src,state){
 }
 async function loadStatus(){
   var s=await api('/api/status?platform='+currentPlatform);
+  if(s && s.ok===false) throw new Error(s.message||s.error||'status failed');
   currentPlatform=s.platform==='qidian'?'qidian':'fanqie';
   $('platform').value=currentPlatform;
   applyPlatformUI(currentPlatform);
@@ -222,9 +223,11 @@ async function loadStatus(){
 }
 $('platform').onchange=function(){
   currentPlatform=this.value;
+  $('platform').value=currentPlatform;
+  applyPlatformUI(currentPlatform);
   log('[平台] 已切换到 '+currentPlatform);
   $('bookId').textContent='—';
-  loadStatus().catch(function(e){ log('[错误] '+e) });
+  loadStatus().catch(function(e){ log('[错误] '+e+'; 请确认已执行 npm install 并重启面板') });
 };
 $('btnLogin').onclick=async function(){
   log('[登录] 请求扫码登录（'+currentPlatform+'）…');
