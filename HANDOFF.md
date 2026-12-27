@@ -63,10 +63,10 @@ fanqie-publish：番茄小说 + 起点中文网章节批量发布工具（本地
 <!-- HANDOFF:SEMANTIC:END -->
 
 <!-- HANDOFF:MECHANICAL:START -->
-- 采集时间：2026-12-27T16:16:54+08:00
+- 采集时间：2026-12-27T19:24:11+08:00
 - 说明：以下为交接瞬间的现场快照，全部代码改动将由本次 checkpoint 固化为 WIP commit，接手时工作区应为干净。
 - 分支：`main`
-- HEAD：`238c703`
+- HEAD：`0910e03`
 - 变更文件数：1（其中未跟踪 0 个）
 
 ### 未跟踪文件（交接前须纳入 WIP commit）
@@ -74,11 +74,13 @@ fanqie-publish：番茄小说 + 起点中文网章节批量发布工具（本地
 
 ### git status --porcelain
 ```
-M HANDOFF.md
+(clean)
 ```
 
 ### 最近 5 次提交
 ```
+0910e03 v1.0.1: auto-generate chapter report in panel, ship sample chapters, remove absolute paths
+151d678 wip: checkpoint handoff #80a3b0c346 (workbuddy:intl)
 238c703 v1.0.0: frozen fanqie + qidian chapter publisher with standalone manual
 a8d8b3c v1.0.0: frozen fanqie + qidian chapter publisher with standalone manual
 67c80f7 init: initialize repository
@@ -86,8 +88,7 @@ a8d8b3c v1.0.0: frozen fanqie + qidian chapter publisher with standalone manual
 
 ### diff --stat（工作区 / 暂存区）
 ```
-HANDOFF.md | 2 +-
- 1 file changed, 1 insertion(+), 1 deletion(-)
+(无未暂存改动)
 
 ---
 
