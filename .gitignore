@@ -19,6 +19,8 @@ extracted/
 
 # 开发与临时文件
 README.dev.md
+~$*
+*.docx
 .tmp_*
 tmp_*
 *.tmp

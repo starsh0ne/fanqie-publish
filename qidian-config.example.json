@@ -3,7 +3,7 @@
   "book_url": "https://write.qq.com/portal/booknovels/chaptertmp/CBID/REPLACE_WITH_CBID",
   "cbid": "REPLACE_WITH_CBID",
   "book_title": "REPLACE_WITH_BOOK_TITLE",
-  "chapter_dir": "./my-novel/chapters",
+  "chapter_dir": "./sample-chapters",
   "extract_dir": "./extracted",
   "report_file": "./extracted/report.json",
   "title_overrides_file": "./title-overrides.json",

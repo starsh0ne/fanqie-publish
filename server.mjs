@@ -8,7 +8,7 @@ import path from 'node:path';
 import os from 'node:os';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MOCK = process.argv.indexOf('--mock') >= 0 || process.env.FANQIE_MOCK === '1';
@@ -22,6 +22,48 @@ function jwrite(f, o) {
 }
 function localPath(p) { return path.isAbsolute(p) ? p : path.join(__dirname, p); }
 function i18n() { return jread(path.join(__dirname, 'i18n.zh.json')); }
+
+/* Auto-generate extracted/report.json from the configured chapter directory so a
+ * fresh clone works in the panel without a separate manual extraction step.
+ * preflight.mjs emits its JSON report to stdout even when validation fails. */
+const REPORT_CACHE = new Map();
+function invalidateReportCache() { REPORT_CACHE.clear(); }
+function reportFor(cfg, reportPath) {
+  const dir = localPath(cfg.chapter_dir || './sample-chapters');
+  const dirExists = fs.existsSync(dir) && fs.statSync(dir).isDirectory();
+  try {
+    const existing = jread(reportPath);
+    if (existing && Array.isArray(existing.chapters)
+      && (!dirExists || !existing.chapterDir
+        || path.resolve(existing.chapterDir) === path.resolve(dir))) {
+      return existing;
+    }
+  } catch (e) { /* missing or unreadable: regenerate */ }
+  const key = reportPath + '|' + dir;
+  if (REPORT_CACHE.has(key)) return REPORT_CACHE.get(key);
+  let report = { chapters: [], warning: '' };
+  if (dirExists) {
+    try {
+      const out = execFileSync(process.execPath,
+        [path.join(__dirname, 'preflight.mjs'), '--chapter-dir', dir],
+        { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+      report = JSON.parse(out);
+    } catch (e) {
+      try { report = JSON.parse(String((e && e.stdout) || '')); }
+      catch (e2) { report = { chapters: [], warning: 'preflight failed: ' + String((e && e.message) || e) }; }
+    }
+    if (!MOCK && Array.isArray(report.chapters)) {
+      try { jwrite(reportPath, report); } catch (e) { /* best effort */ }
+    }
+    if (report.allPass === false && !report.warning) {
+      report.warning = 'local chapters have validation issues; run: node preflight.mjs';
+    }
+  } else {
+    report = { chapters: [], warning: 'chapterDirMissing: ' + dir };
+  }
+  REPORT_CACHE.set(key, report);
+  return report;
+}
 function now() { return new Date().toISOString(); }
 function fill(tpl, vars) {
   let out = String(tpl || '');
@@ -225,7 +267,7 @@ async function refreshOnline(cfg) {
   }
 }
 function computeCheck(cfg) {
-  const report = jread(R.reportPath);
+  const report = reportFor(cfg, R.reportPath);
   const localNos = (report.chapters || [])
     .map(function (c) { return c.chapterNo; })
     .filter(function (n) { return typeof n === 'number'; })
@@ -252,6 +294,7 @@ function computeCheck(cfg) {
     onlineMax: maxCont,
     resumeFrom: resumeFrom,
     pendingCount: pending.length,
+    warning: report.warning || '',
     pendingNos: pending,
     completedCount: completed.length,
     bookId: cfg.book_id || '',
@@ -366,8 +409,8 @@ function qLog(entry) {
 }
 /* Recover the qidian ledger from the online count at check time. Guardrails
  * prevent a flaky/empty response from clearing progress. */
-function calibrateQProgressFromCheck() {
-  const report = jread(RQ.reportPath);
+function calibrateQProgressFromCheck(cfg) {
+  const report = reportFor(cfg, RQ.reportPath);
   const localNos = (report.chapters || [])
     .map(function (c) { return c.chapterNo; })
     .filter(function (n) { return typeof n === 'number'; });
@@ -417,7 +460,7 @@ function calibrateQProgressFromCheck() {
 }
 
 function computeQidianCheck(cfg) {
-  const report = jread(RQ.reportPath);
+  const report = reportFor(cfg, RQ.reportPath);
   const localNos = (report.chapters || [])
     .map(function (c) { return c.chapterNo; })
     .filter(function (n) { return typeof n === 'number'; })
@@ -446,6 +489,7 @@ function computeQidianCheck(cfg) {
     pendingNos: pending,
     completedCount: completed.length,
     cbid: cfg.cbid || '',
+    warning: report.warning || '',
     at: now()
   };
 }
@@ -703,6 +747,7 @@ function statusPayload() {
   const cfg = getCfg();
   const ss = sessionState(cfg);
   const ck = computeCheck(cfg);
+  const report = reportFor(cfg, R.reportPath);
   const det = detectChrome(cfg);
   return {
     ok: true,
@@ -722,7 +767,8 @@ function statusPayload() {
     totalLocal: ck.totalLocal,
     completedCount: ck.completedCount,
     configPath: R.configPath,
-    progressPath: R.progressPath
+    progressPath: R.progressPath,
+    warning: report.warning || ''
   };
 }
 
@@ -730,6 +776,7 @@ function qidianStatusPayload() {
   const cfg = getQCfg();
   const ss = qidianSessionState(cfg);
   const ck = computeQidianCheck(cfg);
+  const report = reportFor(cfg, RQ.reportPath);
   const det = detectChrome(cfg);
   return {
     ok: true,
@@ -753,7 +800,8 @@ function qidianStatusPayload() {
     totalLocal: ck.totalLocal,
     completedCount: ck.completedCount,
     configPath: RQ.configPath,
-    progressPath: RQ.progressPath
+    progressPath: RQ.progressPath,
+    warning: report.warning || ''
   };
 }
 
@@ -765,6 +813,13 @@ function statusPayloadFor(platform) {
 function handleQidianConfig(body) {
   const cfg = getQCfg();
   if (typeof body.chapterDir === 'string' && body.chapterDir.trim()) {
+    if (body.chapterDir.trim() !== cfg.chapter_dir) {
+      const nextDir = localPath(body.chapterDir.trim());
+      if (fs.existsSync(nextDir) && fs.statSync(nextDir).isDirectory()) {
+        try { fs.unlinkSync(RQ.reportPath); } catch (e) { /* ignore */ }
+      }
+      invalidateReportCache();
+    }
     cfg.chapter_dir = body.chapterDir.trim();
   }
   if (typeof body.bookUrl === 'string' && body.bookUrl.trim()) {
@@ -788,6 +843,13 @@ function handleQidianConfig(body) {
 function handleConfig(body) {
   const cfg = getCfg();
   if (typeof body.chapterDir === 'string' && body.chapterDir.trim()) {
+    if (body.chapterDir.trim() !== cfg.chapter_dir) {
+      const nextDir = localPath(body.chapterDir.trim());
+      if (fs.existsSync(nextDir) && fs.statSync(nextDir).isDirectory()) {
+        try { fs.unlinkSync(R.reportPath); } catch (e) { /* ignore */ }
+      }
+      invalidateReportCache();
+    }
     cfg.chapter_dir = body.chapterDir.trim();
   }
   if (typeof body.bookUrl === 'string' && body.bookUrl.trim()) {
@@ -859,7 +921,7 @@ async function handleLogin(body) {
 async function handleQidianCheck(body) {
   const cfg = getQCfg();
   global.__qidianOnline = await refreshQidianOnline(cfg);
-  calibrateQProgressFromCheck();
+  calibrateQProgressFromCheck(cfg);
   const ck = computeQidianCheck(cfg);
   return {
     ok: true, mock: MOCK, platform: 'qidian', cbid: cfg.cbid || '',

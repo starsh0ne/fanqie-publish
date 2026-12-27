@@ -177,7 +177,7 @@ function applyPlatformUI(p){
   $('bookUrlLabel').textContent=q?(lab.bookUrl||'起点书本 URL'):'番茄书本 URL';
   $('bookIdLabel').textContent=q?(lab.cbid||'解析 CBID'):'解析 book_id';
   $('bookUrl').placeholder=q
-    ?'https://write.qq.com/portal/booknovels/chaptertmp/CBID/37766070203989109'
+    ?'https://write.qq.com/portal/booknovels/chaptertmp/CBID/12345678901234567'
     :'https://fanqienovel.com/main/writer/chapter-manage/...&书名?type=1';
   $('checkHint').textContent=q
     ?'起点按分卷统计已发布章数，计算续发起点（卷内章号）'
@@ -218,6 +218,7 @@ async function loadStatus(){
   $('pending').textContent=s.pendingCount;
   $('platformFiles').textContent='config: '+(s.configPath||'—')+' | progress: '+(s.progressPath||'—');
   log('['+currentPlatform+'] 已发布 '+s.publishedCount+' 章，续发起点第 '+s.resumeFrom+' 章，待发 '+s.pendingCount+' 章');
+  if(s.warning) log('[提示] '+s.warning);
 }
 $('platform').onchange=function(){
   currentPlatform=this.value;

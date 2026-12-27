@@ -1,6 +1,6 @@
 # fanqie-publish 使用说明操作手册与约束规范
 
-> 适用版本：v1.0.0（冻结基线 commit `85839ac`）
+> 适用版本：v1.0.1（v1.0.0 冻结基线 + 开箱即用修复）
 > 适用平台：番茄小说（fanqienovel.com）、起点中文网（write.qq.com）
 > 阅读对象：首次克隆本仓库、没有任何前置上下文的使用者。按本文从环境安装到真实发布逐步执行即可，无需阅读源码或历史开发日志。
 >
@@ -37,7 +37,7 @@
 ### 1.2 安装与初始化
 
 ```bash
-# 1) 克隆后进入项目目录
+# 1) 进入解压后的项目目录（GitHub ZIP 解压目录可能叫 fanqie-publish-main）
 cd fanqie-publish
 
 # 2) 安装依赖
@@ -50,21 +50,32 @@ cp qidian-config.example.json qidian-config.json
 
 > Windows 用户若使用 PowerShell，`cp` 可用 `Copy-Item config.example.json config.json` 替代。
 > `config.json`（番茄）与 `qidian-config.json`（起点）互相独立，可只用其中一个平台。
+> 仓库内**不含任何写死的个人绝对路径**；模板默认指向自带的 `./sample-chapters` 示例章节，开箱即可在面板里完成检测。
 
 ### 1.3 最小闭环（不联网、不发布，先验证章节数据）
 
 ```bash
-# 用仓库自带的 6 个合成测试章节跑预检（预期退出码 1，因为故意含缺口/重复/短后缀）
-node preflight.mjs --chapter-dir ./test-fixtures
-
-# 用你自己的章节目录跑预检（推荐先把目录绝对路径写进 config.json 的 chapter_dir）
+# 用仓库自带的 3 章合规示例跑预检（预期 allPass=true，退出码 0）
 node preflight.mjs
+
+# 用 6 个故意含问题的合成回归样本跑预检（预期退出码 1）
+node preflight.mjs --chapter-dir ./test-fixtures
 
 # 启动本地面板的只读 mock 模式（临时副本，不弹浏览器、不联网、不碰真实配置）
 node server.mjs --mock
 ```
 
 预检输出是 JSON，重点看 `summary.allPass`（必须为 `true`）、`gaps`（必须为空）、`duplicateTitles` / `shortSuffixTitles`（必须为空）。详见第 2 节。
+
+### 1.4 面板开箱验证（先跑通再换成自己的书）
+
+```bash
+bash start.sh      # 或双击 start.bat，自动打开 http://127.0.0.1:31415
+```
+
+1. 顶部「选择平台」可在 **番茄小说 / 起点中文网** 间自由切换，切换后配置、会话、进度、日志完全隔离。
+2. 默认 `chapter_dir=./sample-chapters`，点「检测已发布章节」应显示「本地 3 章、续发起点第 1 章、待发 3 章」；`extracted/report.json` 会由面板按需自动生成，**无需预先手工执行提取命令**。
+3. 换成自己的书：在面板「设置」填入你的章节目录绝对路径与书本 URL 后点「保存设置」，再点「检测」；面板会重新按新目录生成报告。也可直接编辑 `config.json` / `qidian-config.json` 的 `chapter_dir`。
 
 ---
 
@@ -138,11 +149,12 @@ node preflight.mjs --chapter-dir "D:/my-novel/我的书/chapters"
 # 提取：传入任意一个 ASCII 文件名，自动扫描整个目录
 node extract.mjs CH-001.md
 
-# 生成发布所需的报告文件（publish.mjs / 面板读取 extracted/report.json）
+# 手动生成发布所需的报告文件（面板会自动生成，CLI 发布前需执行此步）
 node preflight.mjs > extracted/report.json
 ```
 
 - `extract.mjs` 会把每章写成 `extracted/<原文件名>.txt`，内容为 **标题 + 空行 + 纯正文**（UTF-8），例如 `extracted/CH-001.txt`。这些是本地核对文件，**不会直接发布**。
+- v1.0.1 起，面板在打开或切换平台、修改章节目录后会自动调用 `preflight.mjs` 生成 `extracted/report.json`；只有**命令行** `publish.mjs` / `qidian-publish.mjs` 仍需先手动生成报告。
 - 报告字段：`summary.allPass`、`summary.totalChapters`、`summary.totalWords`、`gaps`、`duplicateTitles`、`shortSuffixTitles`、`quota.levels`（按番茄 Lv0-1/Lv2-3/Lv4+ 每日字数估算是否超额）、`extractAllPass`（ marker 提取与三处章号一致性）。
 - **中文路径硬约束**：含中文的目录只写在 UTF-8 的 `config.json` / `qidian-config.json`，**绝不内联进 `.mjs` 源码或命令行参数**（Windows PowerShell 5.1 会按 GBK 乱码）。命令行只传 ASCII 文件名，如 `node extract.mjs CH-001.md`；也可通过 `--chapter-dir` 或环境变量 `FANQIE_CHAPTER_DIR` 指定目录。
 
@@ -371,7 +383,8 @@ node -e "const fs=require('fs');for(const f of ['config.example.json','qidian-co
 |---|---|
 | 预检报 `gaps` / `duplicateTitle` / `shortSuffix` | 章号不连续、标题或后缀重复、后缀不足 2 字；按第 2 节修正源文件，或用 `title-overrides.json` 映射重复后缀 |
 | 提取正文里残留元信息 / 正文为空 | 缺少独立一行的 `【第N章 完】`，或标记写成中文数字/附带了其他文字；严格按 `【第N章 完】` 补上 |
-| `node publish.mjs` 报找不到 `extracted/report.json` | 先执行 `node extract.mjs CH-001.md` 与 `node preflight.mjs > extracted/report.json` |
+| 面板报 `ENOENT ... extracted/report.json` 或无法切换平台（v1.0.0 旧问题） | 升级到 v1.0.1；面板已自动按需生成报告。若仍失败，检查 `chapter_dir` 是否存在并含 `.md`/`.txt`，或手动执行 `node preflight.mjs > extracted/report.json` |
+| `node publish.mjs` 报找不到 `extracted/report.json` | 命令行发布前先执行 `node extract.mjs CH-001.md` 与 `node preflight.mjs > extracted/report.json`（面板无需此步） |
 | 中文目录乱码或找不到目录 | 中文路径不要放命令行，写进 UTF-8 的 `config.json` 的 `chapter_dir`；命令行只传 ASCII 文件名 |
 | 扫码后提示「未获取 CSRF Token」 | 未完成扫码或未触发带 token 的请求；等页面完全加载后重新扫码，不要改为验证码登录 |
 | 起点提示「会话已失效」 | `qidian-session.json` 超过 24 小时或缺少 `pubtoken`，重新用 QQ/微信扫码 |

@@ -21,6 +21,6 @@ bash start.sh                                      # 或双击 start.bat 启动�
 
 ## 版本
 
-- 冻结基线：`v1.0.0`（核心代码与回归测试见 `.handoff/freeze.json`）
+- 当前版本：`v1.0.1`（`v1.0.0` 冻结基线 + 开箱即用修复；冻结清单见 `.handoff/freeze.json`）
 - 跨 Agent 交接：见 `AGENTS.md` 与 `HANDOFF.md`（业务使用无需关心）
 好用的话点个star吧，谢谢

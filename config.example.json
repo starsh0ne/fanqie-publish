@@ -3,7 +3,7 @@
   "book_title": "REPLACE_WITH_BOOK_TITLE",
   "book_url": "https://fanqienovel.com/main/writer/chapter-manage/REPLACE_WITH_BOOK_ID&REPLACE_WITH_BOOK_TITLE?type=1",
   "chapter_list_endpoint": "https://fanqienovel.com/api/author/chapter/chapter_list/v1?aid=2503&app_name=muye_novel&book_id=REPLACE_WITH_BOOK_ID&page_count=200&page_index=0",
-  "chapter_dir": "./my-novel/chapters",
+  "chapter_dir": "./sample-chapters",
   "extract_dir": "./extracted",
   "report_file": "./extracted/report.json",
   "title_overrides_file": "./title-overrides.json",
