@@ -279,7 +279,8 @@ $('btnPublish').onclick=async function(){
       var okN=rows.filter(function(x){return x.status==='submitted'}).length;
       var badN=rows.length-okN;
       var pause=(r.paused&&r.paused.message)?(' 暂停：'+r.paused.message):'';
-      log('[完成] 成功 '+okN+' 章，失败/未确认 '+badN+' 章'+pause+(r.mock?'（mock，未真实提交）':''));
+      var reason=(!okN && !r.paused && r.message)?(' 原因：'+r.message):'';
+      log('[完成] 成功 '+okN+' 章，失败/未确认 '+badN+' 章'+pause+reason+(r.mock?'（mock，未真实提交）':''));
       return;
     }
     var x=rows[i];

@@ -222,6 +222,16 @@ function isBlocked(data, i18n, kind) {
   });
 }
 
+/* Browser/driver launch failures are deterministic config errors: retrying
+ * with a 60s wait x 3 would only hang the panel without ever submitting. */
+function isFatalBrowserError(r, firstError) {
+  const text = [
+    (r && r.data && (r.data.message || r.data.error || r.data.action)) || '',
+    firstError ? String(firstError.message || firstError) : ''
+  ].join(' ');
+  return /Browser was not found|executablePath|Could not find Chrome|Failed to launch|\u7f3a\u5c11\u6d4f\u89c8\u5668\u9a71\u52a8|puppeteer/i.test(text);
+}
+
 /* The MCP success signal: explicit action or a growing published count. */
 function isPublishedResult(r) {
   if (!r || !r.ok) return false;
@@ -552,6 +562,18 @@ function main() {
           continue;
         }
         if (!r.ok) {
+          if (isFatalBrowserError(r, null)) {
+            const reason = String((r.data && (r.data.message || r.data.error)) || r.status || 'browser launch failed');
+            const msg = '\u7b2c ' + c.chapterNo + ' \u7ae0\u53d1\u5e03\u9875\u542f\u52a8\u5931\u8d25\uff1a' + reason;
+            logEvent(logFile, { at: new Date().toISOString(), chapterNo: c.chapterNo, kind: 'browser-error', message: msg });
+            paused = { chapterNo: c.chapterNo, reason: 'browser-error', message: msg };
+            progress.failed.push({ chapterNo: c.chapterNo, kind: 'browser-error', at: new Date().toISOString() });
+            progress.paused = paused;
+            progress.updatedAt = new Date().toISOString();
+            writeJson(progressFile, progress);
+            results.push({ chapterNo: c.chapterNo, status: 'error', message: msg });
+            break;
+          }
           const retry = await retryPublish(cfg, session, c, r, null, retryOpts);
           if (retry.kind === 'verified' || retry.kind === 'submitted') {
             results.push({ chapterNo: c.chapterNo, status: 'submitted', retried: retry.attempt });

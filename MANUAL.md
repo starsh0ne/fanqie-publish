@@ -1,6 +1,6 @@
 # fanqie-publish 使用说明操作手册与约束规范
 
-> 适用版本：v1.0.2（v1.0.0 冻结基线 + 开箱即用与登录/平台切换修复）
+> 适用版本：v1.0.3（v1.0.0 冻结基线 + 开箱即用、登录/平台切换与发布链路修复）
 > 适用平台：番茄小说（fanqienovel.com）、起点中文网（write.qq.com）
 > 阅读对象：首次克隆本仓库、没有任何前置上下文的使用者。按本文从环境安装到真实发布逐步执行即可，无需阅读源码或历史开发日志。
 >
@@ -386,6 +386,8 @@ node -e "const fs=require('fs');for(const f of ['config.example.json','qidian-co
 | 扫码登录报 `Cannot find package 'puppeteer-core'` | v1.0.1 及以前 `puppeteer-core` 只是 MCP 的可选依赖，Node/npm 可能跳过安装；升级到 v1.0.2（已列为直接依赖），在项目目录执行 `npm install` 后重启面板；Node 需 >= 22.12 |
 | 切到起点后下拉框弹回番茄、提示 `undefined` 或请求仍打番茄登录页 | v1.0.1 及以前缺少 `qidian-config.json` 时 `/api/status` 报错导致回退；v1.0.2 已自动回退到示例模板，且切换失败不再伪装回番茄。若仍报错，按日志提示执行 `npm install` 并重启面板 |
 | 面板报 `ENOENT ... extracted/report.json` 或无法切换平台（v1.0.0 旧问题） | 升级到 v1.0.1+；面板已自动按需生成报告。若仍失败，检查 `chapter_dir` 是否存在并含 `.md`/`.txt`，或手动执行 `node preflight.mjs > extracted/report.json` |
+| 面板二次确认后一直卡在「进入提交…」 | v1.0.2 及以前缺少 `extracted/*.txt` 正文文件会触发 60 秒 ×3 重试；v1.0.3 已自动补齐正文文件，且浏览器启动失败立即暂停并显示原因 |
+| 起点点「批量发布到起点」很快显示「成功 0 章，失败/未确认 0 章」且没有打开浏览器 | v1.0.2 及以前缺少 `qidian-config.json` 或未探测到 Chrome；v1.0.3 会自动落盘起点配置并探测本机 Chrome，且把子进程真实错误显示在日志中 |
 | `node publish.mjs` 报找不到 `extracted/report.json` | 命令行发布前先执行 `node extract.mjs CH-001.md` 与 `node preflight.mjs > extracted/report.json`（面板无需此步） |
 | 中文目录乱码或找不到目录 | 中文路径不要放命令行，写进 UTF-8 的 `config.json` 的 `chapter_dir`；命令行只传 ASCII 文件名 |
 | 扫码后提示「未获取 CSRF Token」 | 未完成扫码或未触发带 token 的请求；等页面完全加载后重新扫码，不要改为验证码登录 |

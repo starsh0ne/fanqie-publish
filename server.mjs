@@ -23,6 +23,24 @@ function jwrite(f, o) {
 function localPath(p) { return path.isAbsolute(p) ? p : path.join(__dirname, p); }
 function i18n() { return jread(path.join(__dirname, 'i18n.zh.json')); }
 
+/* Publish scripts read extracted/<name>.txt for the chapter body. Backfill any
+ * missing body files from the report's chapter body so panel-driven publish
+ * works on a fresh ZIP without a separate manual extraction command. */
+function ensureExtractedBodies(report, cfg) {
+  if (MOCK || !report || !Array.isArray(report.chapters)) return;
+  const outDir = localPath(cfg.extract_dir || './extracted');
+  for (const c of report.chapters) {
+    if (!c || !c.filename || typeof c.body !== 'string') continue;
+    const name = path.basename(c.filename, path.extname(c.filename)) + '.txt';
+    const file = path.join(outDir, name);
+    if (fs.existsSync(file)) continue;
+    try {
+      fs.mkdirSync(outDir, { recursive: true });
+      fs.writeFileSync(file, String(c.title || '') + '\n\n' + c.body + '\n', 'utf8');
+    } catch (e) { /* best effort */ }
+  }
+}
+
 /* Auto-generate extracted/report.json from the configured chapter directory so a
  * fresh clone works in the panel without a separate manual extraction step.
  * preflight.mjs emits its JSON report to stdout even when validation fails. */
@@ -36,6 +54,7 @@ function reportFor(cfg, reportPath) {
     if (existing && Array.isArray(existing.chapters)
       && (!dirExists || !existing.chapterDir
         || path.resolve(existing.chapterDir) === path.resolve(dir))) {
+      ensureExtractedBodies(existing, cfg);
       return existing;
     }
   } catch (e) { /* missing or unreadable: regenerate */ }
@@ -54,6 +73,7 @@ function reportFor(cfg, reportPath) {
     }
     if (!MOCK && Array.isArray(report.chapters)) {
       try { jwrite(reportPath, report); } catch (e) { /* best effort */ }
+      ensureExtractedBodies(report, cfg);
     }
     if (report.allPass === false && !report.warning) {
       report.warning = 'local chapters have validation issues; run: node preflight.mjs';
@@ -161,17 +181,19 @@ const CHROME_CANDIDATES = [
   'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
   'C:/Program Files/Microsoft/Edge/Application/msedge.exe'
 ];
-function detectChrome(cfg) {
+function detectChrome(cfg, getter, saver) {
+  const readCfg = getter || getCfg;
+  const writeCfg = saver || saveCfg;
   const envPath = process.env.FANQIE_CHROME_PATH || '';
   if (envPath) return { path: envPath, source: 'env', exists: fs.existsSync(envPath) };
   const configured = cfg.chrome_path || cfg.chromePath || '';
   if (configured) return { path: configured, source: 'config', exists: fs.existsSync(configured) };
   for (const c of CHROME_CANDIDATES) {
     if (fs.existsSync(c)) {
-      const fresh = getCfg();
+      const fresh = readCfg();
       if (!fresh.chrome_path && !fresh.chromePath) {
         fresh.chrome_path = c;
-        saveCfg(fresh);
+        writeCfg(fresh);
       }
       return { path: c, source: 'detected', exists: true };
     }
@@ -517,7 +539,7 @@ async function launchBrowser(det, cfg, extra) {
   try {
     puppeteer = (await import('puppeteer-core')).default;
   } catch (e) {
-    throw new Error('缺少浏览器驱动依赖 puppeteer-core，请在项目目录执行 npm install 后重启面板：' + String((e && e.message) || e));
+    throw new Error('\u7f3a\u5c11\u6d4f\u89c8\u5668\u9a71\u52a8\u4f9d\u8d56 puppeteer-core\uff0c\u8bf7\u5728\u9879\u76ee\u76ee\u5f55\u6267\u884c npm install \u540e\u91cd\u542f\u9762\u677f\uff1a' + String((e && e.message) || e));
   }
   return puppeteer.launch(Object.assign({
     executablePath: det.path,
@@ -742,13 +764,25 @@ async function doPuppeteerLogin(cfg) {
 }
 
 /* ---------- spawn publish.mjs and parse its JSON output ---------- */
-function spawnJson(args) {
+function spawnJson(args, extraEnv) {
   return new Promise(function (resolve) {
-    const p = spawn(process.execPath, args, { cwd: __dirname });
+    const p = spawn(process.execPath, args, {
+      cwd: __dirname,
+      env: Object.assign({}, process.env, extraEnv || {})
+    });
     let out = '', err = '';
+    const timeoutMs = parseInt(process.env.FANQIE_CHILD_TIMEOUT_MS || '600000', 10);
+    const timer = setTimeout(function () {
+      try { p.kill(); } catch (e) { /* best effort */ }
+      resolve({ code: 124, data: {
+        fatal: 'timeout',
+        message: '\u53d1\u5e03\u5b50\u8fdb\u7a0b\u8d85\u65f6\uff08' + timeoutMs + 'ms\uff09\uff0c\u5df2\u7ec8\u6b62\uff1b\u8bf7\u68c0\u67e5\u6d4f\u89c8\u5668\u4e0e\u7f51\u7edc\u540e\u91cd\u8bd5'
+      }, stderr: err });
+    }, timeoutMs);
     p.stdout.on('data', function (d) { out += d; });
     p.stderr.on('data', function (d) { err += d; });
     p.on('close', function (code) {
+      clearTimeout(timer);
       let data = null;
       try { data = JSON.parse(out); } catch (e) { data = { raw: out }; }
       resolve({ code: code, data: data, stderr: err });
@@ -791,7 +825,7 @@ function qidianStatusPayload() {
   const ss = qidianSessionState(cfg);
   const ck = computeQidianCheck(cfg);
   const report = reportFor(cfg, RQ.reportPath);
-  const det = detectChrome(cfg);
+  const det = detectChrome(cfg, getQCfg, saveQCfg);
   return {
     ok: true,
     platform: 'qidian',
@@ -971,9 +1005,11 @@ function applyPublishResult(base, result) {
   base.failed = payload.failed || null;
   base.paused = payload.paused || null;
   base.result = result;
+  const childMsg = payload && (payload.message || payload.fatal || payload.raw);
   base.message = base.submitted
     ? 'child reported submitted chapters'
-    : 'no chapter was confirmed submitted by the child process';
+    : (childMsg ? String(childMsg).slice(0, 800)
+      : 'no chapter was confirmed submitted by the child process');
   return base;
 }
 
@@ -1020,6 +1056,10 @@ async function handleQidianPublish(body) {
     base.message = msg;
     return base;
   }
+  /* Child reads --config-file directly: materialize the fallback template and
+   * the detected Chrome path so publishing works on a fresh ZIP. */
+  detectChrome(getQCfg(), getQCfg, saveQCfg);
+  if (!fs.existsSync(RQ.configPath)) saveQCfg(getQCfg());
   const args = [
     path.join(__dirname, 'qidian-publish.mjs'),
     '--confirm', '--from', String(ck.resumeFrom), '--count', String(count),
@@ -1082,9 +1122,12 @@ async function handlePublish(body) {
     '--confirm', '--from', String(ck.resumeFrom), '--count', String(count),
     '--progress-file', R.progressPath
   ];
+  /* Pass the detected browser path to the MCP driver used by publish.mjs. */
+  const det = detectChrome(cfg);
+  const env = det.path ? { FANQIE_CHROME_PATH: det.path } : {};
   /* Test hook: feed a synthetic child result without launching a browser. */
   const fake = process.env.FANQIE_TEST_PUBLISH_RESULT || '';
-  const result = fake ? jread(localPath(fake)) : await spawnJson(args);
+  const result = fake ? jread(localPath(fake)) : await spawnJson(args, env);
   return applyPublishResult(base, result);
 }
 

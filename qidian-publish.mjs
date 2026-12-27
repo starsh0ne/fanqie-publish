@@ -1562,7 +1562,18 @@ function dryRunReport(cfg, i18n, plan, progress, state) {
     page = createStubPage(readJson(localPath(pageHook)), logFile);
   } else if (confirm && !fakeRows) {
     const puppeteer = (await import('puppeteer-core')).default;
-    const chrome = cfg.chrome_path || process.env.FANQIE_CHROME_PATH || '';
+    const chromeCandidates = [
+      'C:/Program Files/Google/Chrome/Application/chrome.exe',
+      'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+      'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+      'C:/Program Files/Microsoft/Edge/Application/msedge.exe'
+    ];
+    let chrome = process.env.FANQIE_CHROME_PATH || cfg.chrome_path || cfg.chromePath || '';
+    if (!chrome) {
+      for (const candidate of chromeCandidates) {
+        if (fs.existsSync(candidate)) { chrome = candidate; break; }
+      }
+    }
     browser = await puppeteer.launch({
       executablePath: chrome || undefined,
       headless: cfg.headless === true,
