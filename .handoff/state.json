@@ -1,0 +1,11 @@
+{
+  "handoff_id": "179076d761",
+  "status": "pending",
+  "created_at": "2026-12-27T16:09:28+08:00",
+  "current_developer": "workbuddy:intl",
+  "identity_source": "proc:WORKBUDDY_*=intl",
+  "identity_fingerprint": "5165fa11",
+  "from_agent": "workbuddy:intl",
+  "claimed_at": null,
+  "claimed_by": null
+}

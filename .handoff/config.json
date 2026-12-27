@@ -1,0 +1,16 @@
+{
+  "handoff_file": "HANDOFF.md",
+  "decisions_file": "DECISIONS.md",
+  "state_file": ".handoff/state.json",
+  "wip_commit_prefix": "wip: checkpoint",
+  "exclude_from_wip": [".env", ".env.*", "*.local", "*.pem", "*.key"],
+  "semantic_start": "<!-- HANDOFF:SEMANTIC:START -->",
+  "semantic_end": "<!-- HANDOFF:SEMANTIC:END -->",
+  "mechanical_start": "<!-- HANDOFF:MECHANICAL:START -->",
+  "mechanical_end": "<!-- HANDOFF:MECHANICAL:END -->",
+  "auto_checkpoint_on_stop": {
+    "enabled": false,
+    "min_minutes": 20,
+    "comment": "默认仅信号驱动（signal.json）；设为 true 则 Stop 时按里程碑自动 checkpoint"
+  }
+}

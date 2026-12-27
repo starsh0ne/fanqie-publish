@@ -1,0 +1,39 @@
+# 依赖与构建产物
+node_modules/
+
+# 本地真实配置（仓库只提供 *.example.json 模板）
+config.json
+qidian-config.json
+*.local.json
+
+# 登录凭据、会话与运行进度（绝不入库）
+mcp-cookies.json
+*-session.json
+publish-progress.json
+qidian-progress.json
+prog-test.json
+*.log
+
+# 从本地章节提取的正文预览与报告（含作品正文，不随仓库发布）
+extracted/
+
+# 开发与临时文件
+README.dev.md
+.tmp_*
+tmp_*
+*.tmp
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.DS_Store
+Thumbs.db
+
+# WorkBuddy 项目内部数据
+.workbuddy-ai/
+
+# 跨 Agent 交接运行时状态
+.handoff/identity.local.json
+.handoff/signal.json
+.handoff/last_seen.json
+.handoff/resume_prompt.md

@@ -1,0 +1,14 @@
+{
+  "strategy": "round_robin",
+  "pools": [
+    {"id": "claude:work", "provider": "claude", "enabled": true, "exhausted": false,
+     "headless": "claude -p < {prompt_file}"},
+    {"id": "codex:plus", "provider": "codex", "enabled": true, "exhausted": false,
+     "headless": "codex exec < {prompt_file}"},
+    {"id": "workbuddy:intl", "provider": "workbuddy", "enabled": true, "exhausted": false,
+     "headless": ""},
+    {"id": "workbuddy:cn", "provider": "workbuddy", "enabled": true, "exhausted": false,
+     "headless": ""}
+  ],
+  "_comment": "strategy=round_robin|priority；mark <id> --exhausted 标记额度用完，next 会跳过。headless 模板支持 {prompt_file}/{identity}，留空表示交互式平台。默认只生成命令不执行，人在回路。"
+}

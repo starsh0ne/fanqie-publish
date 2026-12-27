@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>番茄章节续发 · 本地面板</title>
+<style>
+  :root{
+    --bg:#f5f6f8; --card:#fff; --line:#e3e6ea; --txt:#1f2329; --sub:#646a73;
+    --brand:#2f6fed; --ok:#1f9d55; --warn:#d4380d; --warnbg:#fff2e8; --shadow:0 2px 10px rgba(0,0,0,.06);
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+  .wrap{max-width:860px;margin:0 auto;padding:20px 16px 48px}
+  h1{font-size:20px;margin:0 0 4px}
+  .sub{color:var(--sub);font-size:12px;margin-bottom:16px}
+  .risk{background:var(--warnbg);border:1px solid #ffbb96;border-left:4px solid var(--warn);color:var(--warn);
+    padding:12px 16px;border-radius:6px;margin-bottom:18px;font-size:13px}
+  .risk b{display:block;margin-bottom:4px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:8px;box-shadow:var(--shadow);
+    padding:16px 18px;margin-bottom:14px}
+  .card h2{font-size:15px;margin:0 0 12px;display:flex;align-items:center;gap:8px}
+  .card h2 .n{background:var(--brand);color:#fff;width:20px;height:20px;border-radius:50%;font-size:12px;
+    display:inline-flex;align-items:center;justify-content:center}
+  .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+  .row label{min-width:96px;color:var(--sub)}
+  input[type=text],input[type=number]{flex:1;min-width:180px;padding:8px 10px;border:1px solid var(--line);
+    border-radius:5px;font:inherit;background:#fafbfc}
+  input[type=number]{max-width:120px;flex:none}
+  button{border:0;border-radius:5px;padding:8px 14px;cursor:pointer;font:inherit;background:var(--brand);color:#fff}
+  button:hover{opacity:.9}
+  button.ghost{background:#eef2f7;color:var(--txt);border:1px solid var(--line)}
+  button.danger{background:var(--warn)}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  .badge{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:12px;font-size:12px;
+    background:#f0f1f3;color:var(--sub)}
+  .badge.ok{background:#e8f7ef;color:var(--ok)}
+  .badge.bad{background:#fff2e8;color:var(--warn)}
+  .dot{width:7px;height:7px;border-radius:50%;background:currentColor}
+  .hint{color:var(--sub);font-size:12px;margin-top:6px}
+  .kv{display:flex;gap:24px;flex-wrap:wrap;margin-top:8px}
+  .kv div{min-width:120px}
+  .kv .lab{color:var(--sub);font-size:12px}
+  .kv .val{font-size:20px;font-weight:600}
+  .bar{height:10px;background:#eef2f7;border-radius:6px;overflow:hidden;margin:12px 0}
+  .bar>i{display:block;height:100%;width:0;background:var(--brand);transition:width .3s}
+  .log{background:#0f1419;color:#c9d1d9;border-radius:6px;padding:10px 12px;height:180px;overflow:auto;
+    font:12px/1.6 Consolas,Monaco,monospace;white-space:pre-wrap}
+  .log .t{color:#8b949e}
+  .foot{color:var(--sub);font-size:12px;text-align:center;margin-top:18px}
+  .mono{font-family:Consolas,Monaco,monospace}
+  select{padding:8px 10px;border:1px solid var(--line);border-radius:5px;font:inherit;background:#fafbfc;min-width:160px}
+  .seg{display:inline-flex;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+  .seg button{border-radius:0;background:#eef2f7;color:var(--txt)}
+  .seg button.on{background:var(--brand);color:#fff}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1 id="pageTitle">多平台章节续发面板</h1>
+  <div class="sub" id="env">本地服务 · 加载中…</div>
+
+  <div class="card">
+    <h2><span class="n">0</span>发布平台</h2>
+    <div class="row">
+      <label for="platform">选择平台</label>
+      <select id="platform">
+        <option value="fanqie">番茄小说</option>
+        <option value="qidian">起点中文网</option>
+      </select>
+      <span class="hint" id="platformHint">切换后，登录 / 书本 URL / 检测 / 发布全部按当前平台切换；配置与进度互相隔离。</span>
+    </div>
+    <div class="mono" id="platformFiles">—</div>
+  </div>
+
+  <div class="risk">
+    <b id="riskTitle">风险提示（务必先读）</b>
+    <span id="riskBody">一次性全发 90 章会触发平台日额度限制，请务必分批发布；本书需人工原创声明，
+    发布内容请用「正式提交」前的人工确认流程核对。预览模式不联网、不提交；只有二次确认后才进入提交。</span>
+  </div>
+
+  <div class="card">
+    <h2><span class="n">1</span>登录状态</h2>
+    <div class="row">
+      <span id="loginBadge" class="badge"><span class="dot"></span>检测中…</span>
+      <span class="hint" id="sessionSrc">session 来源：—</span>
+      <button id="btnLogin">扫码登录</button>
+    </div>
+    <div class="hint" id="loginHint">复用上次登录账户；若无会话或已失效，点「扫码登录」用本机 Chrome 扫码并自动抓取 Cookie 与 Token。<b>请只用扫码登录，不要选「手机验证码登录」</b>——滑块人机验证在自动化浏览器里无法拖动，会卡死页面，只能重启脚本。</div>
+  </div>
+
+  <div class="card">
+    <h2><span class="n">2</span>设置</h2>
+    <div class="row">
+      <label>章节目录</label>
+      <input type="text" id="chapterDir" placeholder="含中文的绝对路径，例如 ..../chapters">
+      <button class="ghost" id="btnPick">选择目录</button>
+      <input type="file" id="dirPicker" webkitdirectory directory multiple style="display:none">
+    </div>
+    <div class="row">
+      <label id="bookUrlLabel">番茄书本 URL</label>
+      <input type="text" id="bookUrl" placeholder="https://fanqienovel.com/main/writer/chapter-manage/...&书名?type=1">
+    </div>
+    <div class="row">
+      <label id="bookIdLabel">解析 book_id</label>
+      <span class="mono" id="bookId">—</span>
+      <button class="ghost" id="btnSave">保存设置</button>
+    </div>
+    <div class="row">
+      <label>批量发布数量</label>
+      <input type="number" id="count" value="10" min="1" max="90">
+      <span class="hint">默认 10 章，建议分批</span>
+    </div>
+    <div class="hint" id="cfgHint">目录含中文时请直接粘贴 UTF-8 路径；选择目录按钮会尝试自动填入。</div>
+  </div>
+
+  <div class="card">
+    <h2><span class="n">3</span>检测已发布章节</h2>
+    <div class="row">
+      <button id="btnCheck">检测已发布章节</button>
+      <span class="hint" id="checkHint">对比线上章节与本地 90 章，计算续发起点</span>
+    </div>
+    <div class="kv">
+      <div><div class="lab">线上已发布</div><div class="val" id="published">—</div></div>
+      <div><div class="lab">续发起点</div><div class="val" id="resume">—</div></div>
+      <div><div class="lab">待发章数</div><div class="val" id="pending">—</div></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2><span class="n">4</span>批量发布</h2>
+    <div class="row">
+      <button class="danger" id="btnPublish">批量发布</button>
+      <span class="hint">点击后先预览清单，再弹窗二次确认；预览不联网、不提交。</span>
+    </div>
+    <div class="bar"><i id="progress"></i></div>
+    <div class="log" id="log">[就绪] 等待操作…</div>
+  </div>
+
+  <div class="foot">本地面板 · 仅监听 127.0.0.1 · 预览模式绝不带 confirm</div>
+</div>
+
+<script>
+var $=function(id){return document.getElementById(id)};
+var currentPlatform='fanqie';
+var I18N={};
+function log(msg){
+  var el=$('log');
+  var t=new Date().toLocaleTimeString('zh-CN',{hour12:false});
+  el.innerHTML+='<div><span class="t">['+t+']</span> '+msg+'</div>';
+  el.scrollTop=el.scrollHeight;
+}
+async function api(url,body){
+  var opt=body?{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(Object.assign({platform:currentPlatform},body||{}))}:{};
+  var r=await fetch(url,opt);
+  var j=await r.json().catch(function(){return {ok:false,message:'HTTP '+r.status}});
+  if(!r.ok && !j.message) j.message=j.error||('HTTP '+r.status);
+  return j;
+}
+function extractId(url,platform){
+  var m;
+  if(platform==='qidian'){
+    m=String(url).match(/\/CBID\/(\d{10,})/i);
+    return m?m[1]:'';
+  }
+  m=String(url).match(/chapter-manage\/(\d{10,})/);
+  if(m)return m[1];
+  m=String(url).match(/(\d{12,})/);
+  return m?m[1]:'';
+}
+function applyPlatformUI(p){
+  var q=p==='qidian';
+  var qd=I18N.qidian||{};
+  var lab=qd.labels||{};
+  $('pageTitle').textContent=(q?(qd.platformName||'起点中文网'):'番茄小说')+' · 章节续发面板';
+  $('bookUrlLabel').textContent=q?(lab.bookUrl||'起点书本 URL'):'番茄书本 URL';
+  $('bookIdLabel').textContent=q?(lab.cbid||'解析 CBID'):'解析 book_id';
+  $('bookUrl').placeholder=q
+    ?'https://write.qq.com/portal/booknovels/chaptertmp/CBID/37766070203989109'
+    :'https://fanqienovel.com/main/writer/chapter-manage/...&书名?type=1';
+  $('checkHint').textContent=q
+    ?'起点按分卷统计已发布章数，计算续发起点（卷内章号）'
+    :'对比线上章节与本地 90 章，计算续发起点';
+  $('loginHint').innerHTML=q
+    ?(lab.qrHint||'请用 QQ/微信扫码，勿用账号密码（滑块在自动化浏览器不可用）。')+' 会话写入 qidian-session.json。'
+    :'复用上次登录账户；若无会话或已失效，点「扫码登录」用本机 Chrome 扫码并自动抓取 Cookie 与 Token。<b>请只用扫码登录，不要选「手机验证码登录」</b>——滑块人机验证在自动化浏览器里无法拖动，会卡死页面，只能重启脚本。';
+  $('riskBody').innerHTML=q
+    ?('<b>'+(lab.riskWarning||'')+'</b>'+
+      [(lab.firstChapterMinWords||''),(lab.dailyVipLimit||''),(lab.reviewFirst||''),'请分批发布；预览不联网、不提交。'].join('；')+'。')
+    :'一次性全发 90 章会触发平台日额度限制，请务必分批发布；本书需人工原创声明，发布内容请用「正式提交」前的人工确认流程核对。预览模式不联网、不提交；只有二次确认后才进入提交。';
+  $('platformHint').textContent=q
+    ?'当前：起点中文网。配置 / 进度 / 会话 / 日志均为 qidian-* 独立文件，与番茄完全隔离。'
+    :'当前：番茄小说。使用原 config.json / publish-*.json，不受起点影响。';
+  $('btnLogin').textContent=q?'扫码登录起点':'扫码登录';
+  $('btnPublish').textContent=q?'批量发布到起点':'批量发布';
+}
+function setBadge(valid,src,state){
+  var b=$('loginBadge');
+  var txt=valid?'已登录':((state==='corrupt')?'会话损坏，请重新扫码':
+    ((src==='expired'||src==='invalid')?'登录已失效，请重新扫码':'未登录 / 需扫码'));
+  b.className='badge '+(valid?'ok':'bad');
+  b.innerHTML='<span class="dot"></span>'+txt;
+  $('sessionSrc').textContent='session 来源：'+(src||'—');
+}
+async function loadStatus(){
+  var s=await api('/api/status?platform='+currentPlatform);
+  currentPlatform=s.platform==='qidian'?'qidian':'fanqie';
+  $('platform').value=currentPlatform;
+  applyPlatformUI(currentPlatform);
+  $('env').textContent='本地服务 · '+(s.mock?'MOCK 模式（假数据，不真提交）':'正式模式')+' · 监听 127.0.0.1';
+  setBadge(s.loginValid,s.sessionSource,s.sessionState);
+  $('chapterDir').value=s.chapterDir||'';
+  $('bookUrl').value=s.bookUrl||'';
+  $('bookId').textContent=(s.cbid||s.bookId)||'—';
+  $('published').textContent=s.publishedCount;
+  $('resume').textContent=s.resumeFrom?('第 '+s.resumeFrom+' 章'):'—';
+  $('pending').textContent=s.pendingCount;
+  $('platformFiles').textContent='config: '+(s.configPath||'—')+' | progress: '+(s.progressPath||'—');
+  log('['+currentPlatform+'] 已发布 '+s.publishedCount+' 章，续发起点第 '+s.resumeFrom+' 章，待发 '+s.pendingCount+' 章');
+}
+$('platform').onchange=function(){
+  currentPlatform=this.value;
+  log('[平台] 已切换到 '+currentPlatform);
+  $('bookId').textContent='—';
+  loadStatus().catch(function(e){ log('[错误] '+e) });
+};
+$('btnLogin').onclick=async function(){
+  log('[登录] 请求扫码登录（'+currentPlatform+'）…');
+  var r=await api('/api/login',{});
+  if(r.ok){ setBadge(true,r.source); log('[登录] 成功，来源 '+r.source+(r.mock?'（mock）':'')); }
+  else log('[登录] 失败：'+(r.message||r.error||'未知'));
+};
+$('bookUrl').oninput=function(){ $('bookId').textContent=extractId(this.value,currentPlatform)||'—' };
+$('btnPick').onclick=function(){ $('dirPicker').click() };
+$('dirPicker').onchange=function(){
+  var f=this.files&&this.files[0];
+  if(!f)return;
+  var rel=f.webkitRelativePath||f.name;
+  var first=rel.split('/')[0];
+  $('chapterDir').value=(f.path||first);
+  $('cfgHint').textContent='已选择目录「'+first+'」，若为相对路径请补全为含中文的绝对路径后保存。';
+};
+$('btnSave').onclick=async function(){
+  var r=await api('/api/config',{chapterDir:$('chapterDir').value,bookUrl:$('bookUrl').value});
+  $('bookId').textContent=r.cbid||r.bookId||'—';
+  log('[设置] 已保存：'+currentPlatform+' id='+(r.cbid||r.bookId)+(r.mock?'（写入临时副本 '+r.configPath+'）':''));
+};
+$('btnCheck').onclick=async function(){
+  log('[检测] 正在对比线上与本地章节（'+currentPlatform+'）…');
+  var r=await api('/api/check',{});
+  if(!r.ok||!r.ck){log('[检测] 失败：'+(r.message||r.error||'未知')+'（可稍后重试）');return;}
+  var c=r.ck;
+  $('published').textContent=c.publishedCount+' 章';
+  $('resume').textContent='第 '+c.resumeFrom+' 章';
+  $('pending').textContent=c.pendingCount;
+  log('[检测] 线上已发布 '+c.publishedCount+' 章 / 本地 '+c.totalLocal+' 章 / 已完成(进度) '+c.completedCount+' 章');
+  log('[检测] 续发起点 第 '+c.resumeFrom+' 章，待发 '+c.pendingCount+' 章（已发章节不重复发）');
+};
+$('btnPublish').onclick=async function(){
+  var count=Math.max(1,Math.min(90,parseInt($('count').value,10)||10));
+  var prev=await api('/api/publish',{count:count,confirm:false});
+  if(!prev.planned){ log('[发布] 无待发章节，无需发布'); return; }
+  log('[预览] 将发第 '+prev.from+'–'+prev.to+' 章，共 '+prev.planned+' 章：'+
+    prev.chapters.map(function(n){return '第'+n+'章'}).join('、'));
+  var ok=window.confirm('即将批量发布到 '+currentPlatform+' 第 '+prev.from+'–'+prev.to+' 章，共 '+prev.planned+' 章。\n请确认已完成人工原创声明与分批额度核对。\n\n确认继续？');
+  if(!ok){ log('[发布] 已取消（未提交）'); return; }
+  $('progress').style.width='10%';
+  log('[发布] 已二次确认，进入提交…');
+  var r=await api('/api/publish',{count:count,confirm:true});
+  var rows=Array.isArray(r.results)?r.results:[];
+  var i=0;
+  var timer=setInterval(function(){
+    if(i>=rows.length){ clearInterval(timer); $('progress').style.width='100%';
+      var okN=rows.filter(function(x){return x.status==='submitted'}).length;
+      var badN=rows.length-okN;
+      var pause=(r.paused&&r.paused.message)?(' 暂停：'+r.paused.message):'';
+      log('[完成] 成功 '+okN+' 章，失败/未确认 '+badN+' 章'+pause+(r.mock?'（mock，未真实提交）':''));
+      return;
+    }
+    var x=rows[i];
+    var label=x.status||'unknown';
+    log('['+label+'] 第 '+x.chapterNo+' 章'+(x.message?' → '+x.message:''));
+    i++;
+    $('progress').style.width=(10+90*i/Math.max(1,rows.length))+'%';
+  },220);
+};
+api('/api/i18n').then(function(d){ I18N=d||{}; }).catch(function(){});
+loadStatus().catch(function(e){ log('[错误] '+e) });
+</script>
+</body>
+</html>

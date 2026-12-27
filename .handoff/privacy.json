@@ -1,0 +1,5 @@
+{
+  "allowed_targets": [],
+  "action": "warn",
+  "_comment": "allowed_targets 为空=不限平台；可填 [\"claude\", \"codex\", \"workbuddy\"] 或精确到账号 [\"claude:work\", \"codex:plus\"]。action=block 时命中敏感信息将阻断 checkpoint。"
+}

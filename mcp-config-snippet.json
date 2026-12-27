@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "fanqie-autopub": {
+      "command": "npx",
+      "args": ["-y", "fanqie-autopub-mcp@latest"],
+      "env": {
+        "FANQIE_ENABLE_BROWSER": "1",
+        "FANQIE_CHROME_PATH": "REPLACE_WITH_YOUR_CHROME_PATH"
+      }
+    }
+  }
+}

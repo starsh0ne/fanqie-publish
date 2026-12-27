@@ -1,0 +1,17 @@
+{
+  "files": [
+    "preflight.mjs",
+    "extract.mjs",
+    "publish.mjs",
+    "qidian-publish.mjs",
+    "server.mjs",
+    "server.test.mjs",
+    "qidian.test.mjs",
+    "panel.html",
+    "i18n.zh.json",
+    "start.bat",
+    "start.sh",
+    "package.json"
+  ],
+  "_comment": "v1.0.0 冻结基线（tag v1.0.0 / 85839ac）：核心运行时代码与回归测试，非人工确认不得改动；文档、示例配置与交接状态可继续演进。"
+}

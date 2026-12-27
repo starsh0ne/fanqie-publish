@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "note": "重复的发布标题后缀映射（模板）：仅用于发布时改名，绝不修改小说源目录。格式见 MANUAL.md 第 6.1 节；无重复后缀时保持空数组即可。",
+  "rule": {
+    "orderBy": "chapterNo",
+    "firstKeepsOriginal": true,
+    "duplicateIndexStartsAt": 2,
+    "appliedAt": "publish-time-only",
+    "sourceDirReadOnly": true
+  },
+  "groups": [],
+  "overrides": []
+}
