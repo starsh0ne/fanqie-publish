@@ -65,10 +65,10 @@ fanqie-publish：番茄小说 + 起点中文网章节批量发布工具（本地
 <!-- HANDOFF:SEMANTIC:END -->
 
 <!-- HANDOFF:MECHANICAL:START -->
-- 采集时间：2026-12-27T22:40:04+08:00
+- 采集时间：2026-12-27T22:44:33+08:00
 - 说明：以下为交接瞬间的现场快照，全部代码改动将由本次 checkpoint 固化为 WIP commit，接手时工作区应为干净。
 - 分支：`main`
-- HEAD：`ea17504`
+- HEAD：`b191ed3`
 - 变更文件数：1（其中未跟踪 0 个）
 
 ### 未跟踪文件（交接前须纳入 WIP commit）
@@ -81,11 +81,11 @@ fanqie-publish：番茄小说 + 起点中文网章节批量发布工具（本地
 
 ### 最近 5 次提交
 ```
+b191ed3 v1.0.3: fast-fail deterministic publish errors, fill qidian page-not-ready, deterministic test
+58790ae wip: checkpoint handoff #d982fb22b1 (workbuddy:intl)
 ea17504 v1.0.3: backfill extracted bodies, materialize qidian config/chrome, surface publish errors fast
 5d5ce64 wip: checkpoint handoff #5ac8af199d (workbuddy:intl)
 9965cba docs: update handoff for v1.0.2 login and platform switch fixes
-1349b4f wip: checkpoint handoff #1ba129b3be (workbuddy:intl)
-492cb09 v1.0.2: declare puppeteer-core direct dep, survive missing qidian-config, fix platform switch revert
 ```
 
 ### diff --stat（工作区 / 暂存区）
