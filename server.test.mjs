@@ -24,12 +24,31 @@ function makeTestRig() {
     fs.copyFileSync(path.join(process.cwd(), f), path.join(TEST_RIG, f));
   }
   fs.mkdirSync(path.join(TEST_RIG, 'extracted'), { recursive: true });
-  fs.copyFileSync(path.join(process.cwd(), 'extracted', 'report.json'),
-    path.join(TEST_RIG, 'extracted', 'report.json'));
-  const cfg = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'config.json'), 'utf8'));
+  /* Synthetic 90-chapter report so the test is portable on a fresh clone/ZIP
+   * without depending on the author's private extracted/report.json. */
+  const chapters = [];
+  for (let i = 1; i <= 90; i++) {
+    const n = String(i).padStart(3, '0');
+    chapters.push({
+      chapterNo: i, filename: 'CH-' + n + '.md',
+      title: '\u7b2c' + i + '\u7ae0 \u6d4b\u8bd5\u6807\u9898' + i,
+      suffix: '\u6d4b\u8bd5\u6807\u9898' + i, body: 'mock body', words: 100
+    });
+  }
+  fs.writeFileSync(path.join(TEST_RIG, 'extracted', 'report.json'),
+    JSON.stringify({ chapters: chapters, allPass: true, summary: { totalChapters: 90 } }, null, 2) + '\n', 'utf8');
+  for (const c of chapters) {
+    fs.writeFileSync(path.join(TEST_RIG, 'extracted',
+      path.basename(c.filename, '.md') + '.txt'), c.title + '\n\nmock body\n', 'utf8');
+  }
+  const cfg = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'config.example.json'), 'utf8'));
+  cfg.chapter_dir = './sample-chapters';
   cfg.progress_file = './__tester_tmp__/progress-fixture.json';
   cfg.session_file = './__tester_tmp__/session.json';
+  cfg.mcp_cookie_file = './__tester_tmp__/mcp-cookies.json';
   fs.writeFileSync(path.join(TEST_RIG, 'config.json'), JSON.stringify(cfg, null, 2) + '\n', 'utf8');
+  fs.writeFileSync(path.join(TEST_RIG, '__tester_tmp__', 'session.json'),
+    JSON.stringify({ cookie: 'mock=1', csrfToken: 'mock-csrf-token', savedAt: new Date().toISOString() }) + '\n', 'utf8');
   fs.writeFileSync(FIXTURE_PROGRESS, JSON.stringify({
     version: 1, bookId: '7709383827772148760', startedAt: null, updatedAt: null,
     completed: [10], auditPending: [], failed: [], paused: null, lastChapterNo: 10
@@ -143,7 +162,7 @@ function get(p) { return fetch(BASE + p).then(function (r) { return r.json(); })
   const badPort = 18768;
   const badBase = 'http://127.0.0.1:' + badPort;
   const badChild = spawn(process.execPath, ['server.mjs'], {
-    cwd: process.cwd(),
+    cwd: TEST_RIG,
     env: Object.assign({}, process.env, {
       FANQIE_PORT: String(badPort), FANQIE_NO_BROWSER: '1',
       FANQIE_CHROME_PATH: 'C:/__missing__/chrome.exe'
@@ -194,7 +213,7 @@ function get(p) { return fetch(BASE + p).then(function (r) { return r.json(); })
   const fakePort = 18769;
   const fakeBase = 'http://127.0.0.1:' + fakePort;
   const fakeChild = spawn(process.execPath, ['server.mjs'], {
-    cwd: process.cwd(),
+    cwd: TEST_RIG,
     env: Object.assign({}, process.env, {
       FANQIE_PORT: String(fakePort), FANQIE_NO_BROWSER: '1',
       FANQIE_TEST_PUBLISH_RESULT: fakePath
@@ -251,7 +270,7 @@ function get(p) { return fetch(BASE + p).then(function (r) { return r.json(); })
       '--progress-file', progFile, '--log-file', logFile,
       '--retry-wait', String(o.retryWait === undefined ? 1 : o.retryWait),
       '--retry-max', String(o.retryMax === undefined ? 1 : o.retryMax)
-    ], { cwd: process.cwd(), env: env, encoding: 'utf8' });
+    ], { cwd: TEST_RIG, env: env, encoding: 'utf8' });
     return {
       json: JSON.parse(outText),
       progress: JSON.parse(fs.readFileSync(progFile, 'utf8')),
