@@ -19,7 +19,7 @@ function cleanRig() {
 function makeTestRig() {
   cleanRig();
   fs.mkdirSync(path.dirname(FIXTURE_PROGRESS), { recursive: true });
-  for (const f of ['server.mjs', 'panel.html', 'i18n.zh.json', 'publish.mjs',
+  for (const f of ['server.mjs', 'preflight.mjs', 'panel.html', 'i18n.zh.json', 'publish.mjs',
     'title-overrides.json', 'volume-map.json']) {
     fs.copyFileSync(path.join(process.cwd(), f), path.join(TEST_RIG, f));
   }
@@ -471,6 +471,48 @@ function get(p) { return fetch(BASE + p).then(function (r) { return r.json(); })
   assert(src.indexOf('n >= resumeFrom && completed.indexOf(n) < 0 && auditPending.indexOf(n) < 0') >= 0,
     'qidian pending formula not online-authoritative');
   console.log('PASS static login/csrf/publish signals');
+
+  /* Chapter file import: browser cannot expose absolute paths, so the panel
+   * posts selected .md/.txt contents and expects a relative staged directory. */
+  const impChild = spawn(process.execPath, ['server.mjs'], {
+    cwd: TEST_RIG,
+    env: Object.assign({}, process.env, {
+      FANQIE_PORT: '18767', FANQIE_NO_BROWSER: '1',
+      FANQIE_CHROME_PATH: 'C:/__missing__/chrome.exe'
+    }),
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  let impOut = '';
+  impChild.stdout.on('data', function (d) { impOut += d; });
+  impChild.stderr.on('data', function (d) { impOut += d; });
+  try {
+    let impReady = false;
+    for (let i = 0; i < 60; i++) {
+      try { const r = await fetch('http://127.0.0.1:18767/api/status'); if (r.ok) { impReady = true; break; } } catch (e) { /* retry */ }
+      await new Promise(function (r) { setTimeout(r, 100); });
+    }
+    assert(impReady, 'import server not ready: ' + impOut);
+    const two = [
+      { name: 'CH-001.md', content: '# \u7b2c1\u7ae0 \u5bfc\u5165\u6d4b\u8bd5\u4e00\n\n\u6b63\u6587\u4e00\u3002\n\n\u3010\u7b2c1\u7ae0 \u5b8c\u3011\n' },
+      { name: 'CH-002.md', content: '# \u7b2c2\u7ae0 \u5bfc\u5165\u6d4b\u8bd5\u4e8c\n\n\u6b63\u6587\u4e8c\u3002\n\n\u3010\u7b2c2\u7ae0 \u5b8c\u3011\n' }
+    ];
+    const imp = await fetch('http://127.0.0.1:18767/api/import-chapters', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ platform: 'fanqie', files: two })
+    }).then(function (r) { return r.json(); });
+    assert.equal(imp.ok, true, 'import failed: ' + JSON.stringify(imp));
+    assert.equal(imp.chapterCount, 2, 'import detail: ' + JSON.stringify(imp));
+    assert.equal(imp.chapterDir, './.panel-selected-chapters');
+    const impStatus = await fetch('http://127.0.0.1:18767/api/status').then(function (r) { return r.json(); });
+    assert.equal(impStatus.totalLocal, 2);
+    assert.equal(impStatus.pendingCount, 2);
+    const body1 = fs.readFileSync(path.join(TEST_RIG, 'extracted', 'CH-001.txt'), 'utf8');
+    assert(body1.indexOf('\u6b63\u6587\u4e00') >= 0, 'imported body missing');
+    assert(body1.indexOf('\u5bfc\u5165\u6d4b\u8bd5\u4e00') < 0, 'body should not repeat title');
+    console.log('PASS chapter file import -> relative staged dir');
+  } finally {
+    impChild.kill();
+  }
 
   console.log('ALL PASS');
   child.kill();

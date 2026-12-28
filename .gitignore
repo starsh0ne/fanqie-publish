@@ -16,6 +16,7 @@ prog-test.json
 
 # 从本地章节提取的正文预览与报告（含作品正文，不随仓库发布）
 extracted/
+.panel-selected-chapters/
 
 # 开发与临时文件
 README.dev.md

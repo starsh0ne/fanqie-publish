@@ -93,9 +93,9 @@
     <h2><span class="n">2</span>设置</h2>
     <div class="row">
       <label>章节目录</label>
-      <input type="text" id="chapterDir" placeholder="含中文的绝对路径，例如 ..../chapters">
-      <button class="ghost" id="btnPick">选择目录</button>
-      <input type="file" id="dirPicker" webkitdirectory directory multiple style="display:none">
+      <input type="text" id="chapterDir" placeholder="含中文的绝对路径，例如 D:\Desktop\chapters">
+      <button class="ghost" id="btnPick">选择章节文件</button>
+      <input type="file" id="dirPicker" multiple accept=".md,.txt" style="display:none">
     </div>
     <div class="row">
       <label id="bookUrlLabel">番茄书本 URL</label>
@@ -111,7 +111,7 @@
       <input type="number" id="count" value="10" min="1" max="90">
       <span class="hint">默认 10 章，建议分批</span>
     </div>
-    <div class="hint" id="cfgHint">可直接粘贴章节目录的绝对路径（含中文也可以）。「选择目录」是系统文件夹选择器：只显示子文件夹、文件不显示或灰显属正常现象；选定后浏览器通常只返回文件夹名，请把上方路径补全为完整绝对路径再点「保存设置」。</div>
+    <div class="hint" id="cfgHint">两种方式二选一：① 直接粘贴章节目录的绝对路径（含中文也可以），点「保存设置」；② 点「选择章节文件」，进入章节目录后 Ctrl+A 全选 .md/.txt 文件，面板会把它们导入到项目内的 .panel-selected-chapters 并自动设为当前章节目录（无需绝对路径）。</div>
   </div>
 
   <div class="card">
@@ -238,30 +238,26 @@ $('btnLogin').onclick=async function(){
 };
 $('bookUrl').oninput=function(){ $('bookId').textContent=extractId(this.value,currentPlatform)||'—' };
 $('btnPick').onclick=function(){ $('dirPicker').click() };
-$('dirPicker').onchange=function(){
-  var files=this.files||[];
-  var f=files[0];
-  if(!f)return;
-  var rel=f.webkitRelativePath||f.name;
-  var first=rel.split('/')[0];
-  var chapters=[];
-  for(var i=0;i<files.length;i++){
-    var nm=files[i].name||'';
-    if(/\.(md|txt)$/i.test(nm)) chapters.push(nm);
+$('dirPicker').onchange=async function(){
+  var files=[];
+  for(var i=0;i<(this.files||[]).length;i++){
+    var f=this.files[i];
+    if(/\.(md|txt)$/i.test(f.name)) files.push({name:f.name,content:await f.text()});
   }
-  chapters.sort();
-  var fullPath=f.path||'';
-  $('chapterDir').value=fullPath||first;
-  var preview=chapters.length
-    ?('识别到 '+chapters.length+' 个章节文件：'+chapters.slice(0,5).join('、')+(chapters.length>5?' 等':''))
-    :'未识别到 .md / .txt 章节文件';
-  $('cfgHint').textContent='已选择目录「'+first+'」，'+preview+'。'
-    +(fullPath?'':'浏览器隐藏了完整路径，请在上方补全为绝对路径（例如 D:\\Desktop\\chapters）后点「保存设置」。');
-  log('[目录] '+first+'：共 '+files.length+' 个文件，其中 '+chapters.length+' 个 .md/.txt'
-    +(fullPath?'':'（请把上方路径补全为绝对路径后保存）'));
-  $('chapterDir').focus();
-  $('chapterDir').select();
   this.value='';
+  if(!files.length){ log('[章节] 未选择任何 .md/.txt 文件'); return; }
+  log('[章节] 已读取 '+files.length+' 个文件，正在导入并重建章节报告…');
+  try{
+    var r=await api('/api/import-chapters',{platform:currentPlatform,files:files});
+    if(!r.ok){ log('[章节] 导入失败：'+(r.message||r.error||'未知')); return; }
+    $('chapterDir').value=r.chapterDir;
+    $('cfgHint').textContent='已导入 '+r.chapterCount+' 章（'+r.files.slice(0,5).join('、')
+      +(r.files.length>5?' 等':'')+'）到 '+(r.chapterDir||'')+'，并设为当前章节目录。'
+      +(r.warning?' 提示：'+r.warning:'');
+    log('[章节] 导入完成：'+r.chapterCount+' 章，当前目录 '+(r.chapterDir||'')
+      +(r.warning?' · 提示：'+r.warning:''));
+    await loadStatus();
+  }catch(e){ log('[章节] 导入失败：'+e); }
 };
 $('btnSave').onclick=async function(){
   var r=await api('/api/config',{chapterDir:$('chapterDir').value,bookUrl:$('bookUrl').value});
@@ -270,8 +266,9 @@ $('btnSave').onclick=async function(){
     +' · 本地 '+r.chapterCount+' 章'
     +(r.warning?' · 警告：'+r.warning:'')
     +(r.mock?'（写入临时副本 '+r.configPath+'）':''));
-  if(r.warning) $('cfgHint').textContent='目录诊断：'+r.warning;
+  if(r.warning) $('cfgHint').textContent='目录诊断：'+r.warning+'（请把上方路径改为真实存在的章节目录，或用「选择章节文件」导入）';
   else $('cfgHint').textContent='已按「'+(r.chapterDir||'')+'」重建章节报告与正文预览（'+r.chapterCount+' 章）；可点「检测已发布章节」继续。';
+  await loadStatus().catch(function(){});
 };
 $('btnCheck').onclick=async function(){
   log('[检测] 正在对比线上与本地章节（'+currentPlatform+'）…');
@@ -281,6 +278,7 @@ $('btnCheck').onclick=async function(){
   $('published').textContent=c.publishedCount+' 章';
   $('resume').textContent='第 '+c.resumeFrom+' 章';
   $('pending').textContent=c.pendingCount;
+  $('checkHint').textContent='对比线上章节与本地 '+c.totalLocal+' 章，计算续发起点';
   log('[检测] 线上已发布 '+c.publishedCount+' 章 / 本地 '+c.totalLocal+' 章 / 已完成(进度) '+c.completedCount+' 章');
   log('[检测] 续发起点 第 '+c.resumeFrom+' 章，待发 '+c.pendingCount+' 章（已发章节不重复发）');
 };

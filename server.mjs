@@ -947,6 +947,49 @@ function handleConfig(body) {
   };
 }
 
+/* The browser's directory picker cannot expose an absolute path (File.path is
+ * removed in Edge/Chrome), so let the panel send the selected chapter files
+ * directly and stage them in a relative ASCII folder inside the project. */
+function handleImportChapters(body) {
+  const plat = platformOf(body.platform);
+  if (MOCK) return { ok: false, message: 'chapter import is disabled in mock mode' };
+  const raw = Array.isArray(body.files) ? body.files : [];
+  const MAX_FILES = 500;
+  const MAX_BYTES = 50 * 1024 * 1024;
+  const clean = [];
+  let total = 0;
+  for (const f of raw) {
+    const name = path.basename(String((f && f.name) || ''));
+    if (!/\.(md|txt)$/i.test(name)) continue;
+    const content = String((f && f.content) || '');
+    total += Buffer.byteLength(content, 'utf8');
+    if (total > MAX_BYTES) return { ok: false, message: 'total imported size exceeds 50MB' };
+    clean.push({ name: name, content: content });
+    if (clean.length > MAX_FILES) return { ok: false, message: 'too many chapter files (max 500)' };
+  }
+  if (!clean.length) return { ok: false, message: 'no .md/.txt chapter files found' };
+  const staging = path.join(__dirname, '.panel-selected-chapters');
+  try { fs.rmSync(staging, { recursive: true, force: true }); } catch (e) { /* best effort */ }
+  fs.mkdirSync(staging, { recursive: true });
+  for (const f of clean) fs.writeFileSync(path.join(staging, f.name), f.content, 'utf8');
+  const isQ = plat === 'qidian';
+  const cfg = isQ ? getQCfg() : getCfg();
+  const reportPath = isQ ? RQ.reportPath : R.reportPath;
+  cfg.chapter_dir = './.panel-selected-chapters';
+  try { fs.unlinkSync(reportPath); } catch (e) { /* ignore */ }
+  invalidateReportCache();
+  if (isQ) saveQCfg(cfg); else saveCfg(cfg);
+  const report = reportFor(cfg, reportPath);
+  return {
+    ok: true,
+    platform: plat,
+    chapterDir: cfg.chapter_dir,
+    chapterCount: Array.isArray(report.chapters) ? report.chapters.length : clean.length,
+    files: clean.map(function (f) { return f.name; }).sort(),
+    warning: report.warning || ''
+  };
+}
+
 async function handleQidianLogin(body) {
   if (MOCK) {
     jwrite(RQ.sessionPath, {
@@ -1200,6 +1243,10 @@ const server = http.createServer(async function (req, res) {
       const b = await readBody(req);
       return json(res, platformOf(b.platform || u.searchParams.get('platform')) === 'qidian'
         ? handleQidianConfig(b) : handleConfig(b));
+    }
+    if (req.method === 'POST' && p === '/api/import-chapters') {
+      const b = await readBody(req);
+      return json(res, handleImportChapters(b));
     }
     if (req.method === 'POST' && p === '/api/login') {
       const b = await readBody(req);
