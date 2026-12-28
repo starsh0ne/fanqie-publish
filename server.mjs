@@ -23,43 +23,57 @@ function jwrite(f, o) {
 function localPath(p) { return path.isAbsolute(p) ? p : path.join(__dirname, p); }
 function i18n() { return jread(path.join(__dirname, 'i18n.zh.json')); }
 
-/* Publish scripts read extracted/<name>.txt for the chapter body. Backfill any
- * missing body files from the report's chapter body so panel-driven publish
- * works on a fresh ZIP without a separate manual extraction command. */
-function ensureExtractedBodies(report, cfg) {
+/* Publish scripts read extracted/<name>.txt for the chapter body. Always sync
+ * those files with the ACTIVE chapter report so switching chapter_dir can never
+ * leave stale bodies (or chapters from a previous directory) behind. */
+function syncExtractedBodies(report, cfg) {
   if (MOCK || !report || !Array.isArray(report.chapters)) return;
   const outDir = localPath(cfg.extract_dir || './extracted');
+  const wanted = new Set();
   for (const c of report.chapters) {
-    if (!c || !c.filename || typeof c.body !== 'string') continue;
+    if (!c || !c.filename || typeof c.body !== 'string' || !c.body.trim()) continue;
     const name = path.basename(c.filename, path.extname(c.filename)) + '.txt';
+    wanted.add(name);
     const file = path.join(outDir, name);
-    if (fs.existsSync(file)) continue;
+    const content = c.body.replace(/\s+$/, '') + '\n';
     try {
       fs.mkdirSync(outDir, { recursive: true });
-      fs.writeFileSync(file, String(c.title || '') + '\n\n' + c.body + '\n', 'utf8');
+      const prev = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+      if (prev !== content) fs.writeFileSync(file, content, 'utf8');
     } catch (e) { /* best effort */ }
   }
+  try {
+    for (const f of fs.readdirSync(outDir)) {
+      if (f.endsWith('.txt') && !wanted.has(f)) {
+        try { fs.unlinkSync(path.join(outDir, f)); } catch (e) { /* best effort */ }
+      }
+    }
+  } catch (e) { /* outDir may not exist */ }
 }
 
 /* Auto-generate extracted/report.json from the configured chapter directory so a
  * fresh clone works in the panel without a separate manual extraction step.
- * preflight.mjs emits its JSON report to stdout even when validation fails. */
+ * preflight.mjs emits its JSON report to stdout even when validation fails.
+ * A cached report is only trusted when its chapterDir matches the active one. */
 const REPORT_CACHE = new Map();
 function invalidateReportCache() { REPORT_CACHE.clear(); }
 function reportFor(cfg, reportPath) {
   const dir = localPath(cfg.chapter_dir || './sample-chapters');
   const dirExists = fs.existsSync(dir) && fs.statSync(dir).isDirectory();
+  const key = reportPath + '|' + dir;
   try {
     const existing = jread(reportPath);
-    if (existing && Array.isArray(existing.chapters)
-      && (!dirExists || !existing.chapterDir
-        || path.resolve(existing.chapterDir) === path.resolve(dir))) {
-      ensureExtractedBodies(existing, cfg);
+    if (existing && Array.isArray(existing.chapters) && existing.chapterDir
+      && path.resolve(existing.chapterDir) === path.resolve(dir)) {
+      syncExtractedBodies(existing, cfg);
       return existing;
     }
   } catch (e) { /* missing or unreadable: regenerate */ }
-  const key = reportPath + '|' + dir;
-  if (REPORT_CACHE.has(key)) return REPORT_CACHE.get(key);
+  if (REPORT_CACHE.has(key)) {
+    const cached = REPORT_CACHE.get(key);
+    syncExtractedBodies(cached, cfg);
+    return cached;
+  }
   let report = { chapters: [], warning: '' };
   if (dirExists) {
     try {
@@ -73,7 +87,7 @@ function reportFor(cfg, reportPath) {
     }
     if (!MOCK && Array.isArray(report.chapters)) {
       try { jwrite(reportPath, report); } catch (e) { /* best effort */ }
-      ensureExtractedBodies(report, cfg);
+      syncExtractedBodies(report, cfg);
     }
     if (report.allPass === false && !report.warning) {
       report.warning = 'local chapters have validation issues; run: node preflight.mjs';
@@ -83,6 +97,19 @@ function reportFor(cfg, reportPath) {
   }
   REPORT_CACHE.set(key, report);
   return report;
+}
+
+function dirDiagnostics(chapterDir) {
+  const dir = localPath(chapterDir || './sample-chapters');
+  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
+    return { dirExists: false, chapterCount: 0, warning: 'chapterDirMissing: ' + dir };
+  }
+  const files = fs.readdirSync(dir).filter(function (f) { return /\.(md|txt)$/i.test(f); });
+  return {
+    dirExists: true,
+    chapterCount: files.length,
+    warning: files.length ? '' : 'noChapterFiles: ' + dir
+  };
 }
 function now() { return new Date().toISOString(); }
 function fill(tpl, vars) {
@@ -862,10 +889,7 @@ function handleQidianConfig(body) {
   const cfg = getQCfg();
   if (typeof body.chapterDir === 'string' && body.chapterDir.trim()) {
     if (body.chapterDir.trim() !== cfg.chapter_dir) {
-      const nextDir = localPath(body.chapterDir.trim());
-      if (fs.existsSync(nextDir) && fs.statSync(nextDir).isDirectory()) {
-        try { fs.unlinkSync(RQ.reportPath); } catch (e) { /* ignore */ }
-      }
+      if (!MOCK) { try { fs.unlinkSync(RQ.reportPath); } catch (e) { /* ignore */ } }
       invalidateReportCache();
     }
     cfg.chapter_dir = body.chapterDir.trim();
@@ -876,6 +900,8 @@ function handleQidianConfig(body) {
     if (id) cfg.cbid = id;
   }
   saveQCfg(cfg);
+  const report = reportFor(cfg, RQ.reportPath);
+  const diag = dirDiagnostics(cfg.chapter_dir);
   return {
     ok: true,
     platform: 'qidian',
@@ -883,6 +909,9 @@ function handleQidianConfig(body) {
     bookId: cfg.cbid || '',
     bookUrl: cfg.book_url || '',
     chapterDir: cfg.chapter_dir || '',
+    chapterCount: Array.isArray(report.chapters) ? report.chapters.length : diag.chapterCount,
+    dirExists: diag.dirExists,
+    warning: report.warning || diag.warning || '',
     configPath: RQ.configPath,
     mock: MOCK
   };
@@ -892,10 +921,7 @@ function handleConfig(body) {
   const cfg = getCfg();
   if (typeof body.chapterDir === 'string' && body.chapterDir.trim()) {
     if (body.chapterDir.trim() !== cfg.chapter_dir) {
-      const nextDir = localPath(body.chapterDir.trim());
-      if (fs.existsSync(nextDir) && fs.statSync(nextDir).isDirectory()) {
-        try { fs.unlinkSync(R.reportPath); } catch (e) { /* ignore */ }
-      }
+      if (!MOCK) { try { fs.unlinkSync(R.reportPath); } catch (e) { /* ignore */ } }
       invalidateReportCache();
     }
     cfg.chapter_dir = body.chapterDir.trim();
@@ -906,11 +932,16 @@ function handleConfig(body) {
     if (id) cfg.book_id = id;
   }
   saveCfg(cfg);
+  const report = reportFor(cfg, R.reportPath);
+  const diag = dirDiagnostics(cfg.chapter_dir);
   return {
     ok: true,
     bookId: cfg.book_id || '',
     bookUrl: cfg.book_url || '',
     chapterDir: cfg.chapter_dir || '',
+    chapterCount: Array.isArray(report.chapters) ? report.chapters.length : diag.chapterCount,
+    dirExists: diag.dirExists,
+    warning: report.warning || diag.warning || '',
     configPath: R.configPath,
     mock: MOCK
   };

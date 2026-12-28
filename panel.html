@@ -111,7 +111,7 @@
       <input type="number" id="count" value="10" min="1" max="90">
       <span class="hint">默认 10 章，建议分批</span>
     </div>
-    <div class="hint" id="cfgHint">目录含中文时请直接粘贴 UTF-8 路径；选择目录按钮会尝试自动填入。</div>
+    <div class="hint" id="cfgHint">可直接粘贴章节目录的绝对路径（含中文也可以）。「选择目录」是系统文件夹选择器：只显示子文件夹、文件不显示或灰显属正常现象；选定后浏览器通常只返回文件夹名，请把上方路径补全为完整绝对路径再点「保存设置」。</div>
   </div>
 
   <div class="card">
@@ -217,6 +217,7 @@ async function loadStatus(){
   $('published').textContent=s.publishedCount;
   $('resume').textContent=s.resumeFrom?('第 '+s.resumeFrom+' 章'):'—';
   $('pending').textContent=s.pendingCount;
+  $('checkHint').textContent='对比线上章节与本地 '+s.totalLocal+' 章，计算续发起点';
   $('platformFiles').textContent='config: '+(s.configPath||'—')+' | progress: '+(s.progressPath||'—');
   log('['+currentPlatform+'] 已发布 '+s.publishedCount+' 章，续发起点第 '+s.resumeFrom+' 章，待发 '+s.pendingCount+' 章');
   if(s.warning) log('[提示] '+s.warning);
@@ -238,17 +239,39 @@ $('btnLogin').onclick=async function(){
 $('bookUrl').oninput=function(){ $('bookId').textContent=extractId(this.value,currentPlatform)||'—' };
 $('btnPick').onclick=function(){ $('dirPicker').click() };
 $('dirPicker').onchange=function(){
-  var f=this.files&&this.files[0];
+  var files=this.files||[];
+  var f=files[0];
   if(!f)return;
   var rel=f.webkitRelativePath||f.name;
   var first=rel.split('/')[0];
-  $('chapterDir').value=(f.path||first);
-  $('cfgHint').textContent='已选择目录「'+first+'」，若为相对路径请补全为含中文的绝对路径后保存。';
+  var chapters=[];
+  for(var i=0;i<files.length;i++){
+    var nm=files[i].name||'';
+    if(/\.(md|txt)$/i.test(nm)) chapters.push(nm);
+  }
+  chapters.sort();
+  var fullPath=f.path||'';
+  $('chapterDir').value=fullPath||first;
+  var preview=chapters.length
+    ?('识别到 '+chapters.length+' 个章节文件：'+chapters.slice(0,5).join('、')+(chapters.length>5?' 等':''))
+    :'未识别到 .md / .txt 章节文件';
+  $('cfgHint').textContent='已选择目录「'+first+'」，'+preview+'。'
+    +(fullPath?'':'浏览器隐藏了完整路径，请在上方补全为绝对路径（例如 D:\\Desktop\\chapters）后点「保存设置」。');
+  log('[目录] '+first+'：共 '+files.length+' 个文件，其中 '+chapters.length+' 个 .md/.txt'
+    +(fullPath?'':'（请把上方路径补全为绝对路径后保存）'));
+  $('chapterDir').focus();
+  $('chapterDir').select();
+  this.value='';
 };
 $('btnSave').onclick=async function(){
   var r=await api('/api/config',{chapterDir:$('chapterDir').value,bookUrl:$('bookUrl').value});
   $('bookId').textContent=r.cbid||r.bookId||'—';
-  log('[设置] 已保存：'+currentPlatform+' id='+(r.cbid||r.bookId)+(r.mock?'（写入临时副本 '+r.configPath+'）':''));
+  log('[设置] 已保存：'+currentPlatform+' id='+(r.cbid||r.bookId)
+    +' · 本地 '+r.chapterCount+' 章'
+    +(r.warning?' · 警告：'+r.warning:'')
+    +(r.mock?'（写入临时副本 '+r.configPath+'）':''));
+  if(r.warning) $('cfgHint').textContent='目录诊断：'+r.warning;
+  else $('cfgHint').textContent='已按「'+(r.chapterDir||'')+'」重建章节报告与正文预览（'+r.chapterCount+' 章）；可点「检测已发布章节」继续。';
 };
 $('btnCheck').onclick=async function(){
   log('[检测] 正在对比线上与本地章节（'+currentPlatform+'）…');

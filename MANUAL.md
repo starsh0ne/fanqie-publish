@@ -1,6 +1,6 @@
 # fanqie-publish 使用说明操作手册与约束规范
 
-> 适用版本：v1.0.3（v1.0.0 冻结基线 + 开箱即用、登录/平台切换与发布链路修复）
+> 适用版本：v1.0.4（v1.0.0 冻结基线 + 开箱即用、登录/平台切换、发布链路与章节目录切换修复）
 > 适用平台：番茄小说（fanqienovel.com）、起点中文网（write.qq.com）
 > 阅读对象：首次克隆本仓库、没有任何前置上下文的使用者。按本文从环境安装到真实发布逐步执行即可，无需阅读源码或历史开发日志。
 >
@@ -75,7 +75,9 @@ bash start.sh      # 或双击 start.bat，自动打开 http://127.0.0.1:31415
 
 1. 顶部「选择平台」可在 **番茄小说 / 起点中文网** 间自由切换，切换后配置、会话、进度、日志完全隔离。
 2. 默认 `chapter_dir=./sample-chapters`，点「检测已发布章节」应显示「本地 3 章、续发起点第 1 章、待发 3 章」；`extracted/report.json` 会由面板按需自动生成，**无需预先手工执行提取命令**。
-3. 换成自己的书：在面板「设置」填入你的章节目录绝对路径与书本 URL 后点「保存设置」，再点「检测」；面板会重新按新目录生成报告。也可直接编辑 `config.json` / `qidian-config.json` 的 `chapter_dir`。
+3. 换成自己的书：在面板「设置」填入你的章节目录绝对路径（如 `D:\Desktop\chapters`）与书本 URL 后点「保存设置」，再点「检测」；面板会立即按新目录重建 `extracted/report.json` 与 `extracted/*.txt` 正文预览，并给出「本地 N 章」的诊断。也可直接编辑 `config.json` / `qidian-config.json` 的 `chapter_dir`。
+   - 关于「选择目录」按钮：Windows / Edge 的文件夹选择器**只用于定位文件夹，目录里的文件不会显示或呈灰显**，这是浏览器行为，不代表目录里没有章节。选中后浏览器通常只返回文件夹名（如 `chapters`），需手动把输入框补全为完整绝对路径再点「保存设置」；直接粘贴绝对路径最省事。
+   - 切换目录后，旧目录残留的 `extracted/*.txt` 会被自动覆盖/清理，**绝不会把示例章节正文上传到你的书里**。
 
 ---
 
@@ -153,7 +155,7 @@ node extract.mjs CH-001.md
 node preflight.mjs > extracted/report.json
 ```
 
-- `extract.mjs` 会把每章写成 `extracted/<原文件名>.txt`，内容为 **标题 + 空行 + 纯正文**（UTF-8），例如 `extracted/CH-001.txt`。这些是本地核对文件，**不会直接发布**。
+- `extract.mjs` / `preflight.mjs` / 面板会把每章正文写成 `extracted/<原文件名>.txt`（UTF-8，**纯正文，不含标题行**，因为标题单独填入发布页的标题栏），例如 `extracted/CH-001.txt`。发布脚本正是读取这些文件作为正文，切换章节目录时它们会同步重建，并清理旧目录残留的同名/多余 `.txt`。
 - v1.0.1 起，面板在打开或切换平台、修改章节目录后会自动调用 `preflight.mjs` 生成 `extracted/report.json`；只有**命令行** `publish.mjs` / `qidian-publish.mjs` 仍需先手动生成报告。
 - 报告字段：`summary.allPass`、`summary.totalChapters`、`summary.totalWords`、`gaps`、`duplicateTitles`、`shortSuffixTitles`、`quota.levels`（按番茄 Lv0-1/Lv2-3/Lv4+ 每日字数估算是否超额）、`extractAllPass`（ marker 提取与三处章号一致性）。
 - **中文路径硬约束**：含中文的目录只写在 UTF-8 的 `config.json` / `qidian-config.json`，**绝不内联进 `.mjs` 源码或命令行参数**（Windows PowerShell 5.1 会按 GBK 乱码）。命令行只传 ASCII 文件名，如 `node extract.mjs CH-001.md`；也可通过 `--chapter-dir` 或环境变量 `FANQIE_CHAPTER_DIR` 指定目录。
@@ -388,6 +390,8 @@ node -e "const fs=require('fs');for(const f of ['config.example.json','qidian-co
 | 面板报 `ENOENT ... extracted/report.json` 或无法切换平台（v1.0.0 旧问题） | 升级到 v1.0.1+；面板已自动按需生成报告。若仍失败，检查 `chapter_dir` 是否存在并含 `.md`/`.txt`，或手动执行 `node preflight.mjs > extracted/report.json` |
 | 面板二次确认后一直卡在「进入提交…」 | v1.0.2 及以前缺少 `extracted/*.txt` 正文文件会触发 60 秒 ×3 重试；v1.0.3 已自动补齐正文文件，且浏览器启动失败立即暂停并显示原因 |
 | 起点点「批量发布到起点」很快显示「成功 0 章，失败/未确认 0 章」且没有打开浏览器 | v1.0.2 及以前缺少 `qidian-config.json` 或未探测到 Chrome；v1.0.3 会自动落盘起点配置并探测本机 Chrome，且把子进程真实错误显示在日志中 |
+| 改了「章节目录」后上传的还是示例章节（v1.0.3 及以前） | 旧版 `extracted/*.txt` 只在不存在时才补齐，切换目录后仍读示例正文；v1.0.4 会在保存设置/检测时按当前目录强制覆盖并清理旧 `.txt`。若仍异常，点「保存设置」看日志里的「本地 N 章」，或删除 `extracted/` 后重启面板 |
+| 「选择目录」进入文件夹后看不到任何文件 | Edge/Chrome 的 `webkitdirectory` 是**文件夹选择器**，只显示子文件夹、文件灰显或不显示属正常；用它定位目录名后，把上方输入框补全为完整绝对路径（如 `D:\Desktop\chapters`）再点「保存设置」，或直接粘贴路径 |
 | `node publish.mjs` 报找不到 `extracted/report.json` | 命令行发布前先执行 `node extract.mjs CH-001.md` 与 `node preflight.mjs > extracted/report.json`（面板无需此步） |
 | 中文目录乱码或找不到目录 | 中文路径不要放命令行，写进 UTF-8 的 `config.json` 的 `chapter_dir`；命令行只传 ASCII 文件名 |
 | 扫码后提示「未获取 CSRF Token」 | 未完成扫码或未触发带 token 的请求；等页面完全加载后重新扫码，不要改为验证码登录 |

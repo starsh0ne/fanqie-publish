@@ -23,6 +23,8 @@ function makeTestRig() {
     'title-overrides.json', 'volume-map.json']) {
     fs.copyFileSync(path.join(process.cwd(), f), path.join(TEST_RIG, f));
   }
+  fs.cpSync(path.join(process.cwd(), 'sample-chapters'),
+    path.join(TEST_RIG, 'sample-chapters'), { recursive: true });
   fs.mkdirSync(path.join(TEST_RIG, 'extracted'), { recursive: true });
   /* Synthetic 90-chapter report so the test is portable on a fresh clone/ZIP
    * without depending on the author's private extracted/report.json. */
@@ -36,10 +38,13 @@ function makeTestRig() {
     });
   }
   fs.writeFileSync(path.join(TEST_RIG, 'extracted', 'report.json'),
-    JSON.stringify({ chapters: chapters, allPass: true, summary: { totalChapters: 90 } }, null, 2) + '\n', 'utf8');
+    JSON.stringify({
+      chapterDir: path.resolve(path.join(TEST_RIG, 'sample-chapters')),
+      chapters: chapters, allPass: true, summary: { totalChapters: 90 }
+    }, null, 2) + '\n', 'utf8');
   for (const c of chapters) {
     fs.writeFileSync(path.join(TEST_RIG, 'extracted',
-      path.basename(c.filename, '.md') + '.txt'), c.title + '\n\nmock body\n', 'utf8');
+      path.basename(c.filename, '.md') + '.txt'), 'mock body\n', 'utf8');
   }
   const cfg = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'config.example.json'), 'utf8'));
   cfg.chapter_dir = './sample-chapters';
@@ -93,7 +98,7 @@ function get(p) { return fetch(BASE + p).then(function (r) { return r.json(); })
 
   var cn = '\u660e\u672b\u65e0\u5996';
   var cfg = await post('/api/config', {
-    chapterDir: 'C:/tmp/chapters',
+    chapterDir: './sample-chapters',
     bookUrl: 'https://fanqienovel.com/main/writer/chapter-manage/7709383827772148760&' + cn + '?type=1'
   });
   assert.equal(cfg.bookId, '7709383827772148760');

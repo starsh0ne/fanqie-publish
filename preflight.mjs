@@ -402,17 +402,27 @@ function buildReport(chapterDir, i18n, cfg, source, singleArg) {
   return report;
 }
 
-/* Write one UTF-8 preview per marker-format chapter: title, blank line, pure body. */
+/* Write one UTF-8 body preview per marker-format chapter, and remove stale
+ * previews left over from a previously configured chapter directory. */
 function writeExtracted(report, outDir) {
   fs.mkdirSync(outDir, { recursive: true });
   const written = [];
+  const keep = new Set();
   report.chapters.forEach(function (c) {
-    if (c.format !== 'marker') return;
+    if (c.format !== 'marker' || typeof c.body !== 'string' || !c.body.trim()) return;
     const name = path.basename(c.filename, path.extname(c.filename)) + '.txt';
-    const content = c.title + '\n\n' + c.body + '\n';
+    const content = c.body.replace(/\s+$/, '') + '\n';
     fs.writeFileSync(path.join(outDir, name), content, 'utf8');
     written.push(name);
+    keep.add(name);
   });
+  try {
+    fs.readdirSync(outDir).forEach(function (f) {
+      if (f.endsWith('.txt') && !keep.has(f)) {
+        try { fs.unlinkSync(path.join(outDir, f)); } catch (e) { /* best effort */ }
+      }
+    });
+  } catch (e) { /* best effort */ }
   return written;
 }
 

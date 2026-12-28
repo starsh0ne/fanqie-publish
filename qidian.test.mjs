@@ -102,7 +102,8 @@ function nonAscii(f) {
 
   /* 4. fanqie mock config was not touched by qidian config writes */
   const fanqieCfgBefore = fs.readFileSync(FCONFIG, 'utf8');
-  await post(s, '/api/config', { platform: 'qidian', chapterDir: 'C:/tmp/qidian-chapters' });
+  const realChapterDir = JSON.parse(fs.readFileSync(path.join(CWD, 'config.json'), 'utf8')).chapter_dir;
+  await post(s, '/api/config', { platform: 'qidian', chapterDir: realChapterDir });
   assert.equal(fs.readFileSync(FCONFIG, 'utf8'), fanqieCfgBefore, 'fanqie config polluted');
   console.log('PASS config isolation: fanqie mock config unchanged');
 
