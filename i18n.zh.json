@@ -188,7 +188,7 @@
   "qidian": {
     "platformName": "起点中文网",
     "fanqiePlatformName": "番茄小说",
-    "sourceTitleRegex": "^第(\\d+)章\\s*(.*)$",
+    "sourceTitleRegex": "^第([0-9零〇一二三四五六七八九十百千万]+)章\\s*(.*)$",
     "titlePattern": "第{N}章 {TITLE}",
     "loginErrors": {
       "chromeNotFound": "未找到 Chrome 或 Edge，请安装浏览器或设置 FANQIE_CHROME_PATH 环境变量。",

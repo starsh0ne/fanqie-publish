@@ -20,6 +20,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -55,6 +56,27 @@ function readJson(file) {
 function writeJson(file, obj) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(obj, null, 2) + '\n', 'utf8');
+}
+
+/* Fresh clones have no extracted/report.json until the panel runs. Generate it
+ * offline via preflight.mjs so CLI preview works out of the box. */
+function ensureReport(cfg) {
+  const rf = localPath(cfg.report_file || './extracted/report.json');
+  if (fs.existsSync(rf)) return;
+  let out = '';
+  try {
+    out = execFileSync(process.execPath, [path.join(__dirname, 'preflight.mjs')], {
+      cwd: __dirname, encoding: 'utf8'
+    });
+  } catch (e) {
+    out = String((e && e.stdout) || '');
+    if (!out) throw e;
+  }
+  let rep = null;
+  try { rep = JSON.parse(out); }
+  catch (e) { throw new Error('preflight produced invalid report'); }
+  if (rep.fatal) throw new Error('preflight failed: ' + rep.fatal);
+  writeJson(rf, rep);
 }
 
 function fill(tpl, vars) {
@@ -271,10 +293,14 @@ async function verifyOnline(cfg, session, chapterNo) {
     const data = JSON.parse(text);
     const d = (data && data.data) || {};
     let published = false;
-    if (Array.isArray(d.item_list)) {
+    const hasList = Array.isArray(d.item_list) && d.item_list.length > 0;
+    if (hasList) {
+      /* Prefer exact chapter numbers; only fall back to total_count when no
+       * list is returned so a missing item cannot be mistaken for published. */
       published = d.item_list.some(function (it) { return Number(it && it.index) === chapterNo; });
+    } else if (typeof d.total_count === 'number') {
+      published = d.total_count >= chapterNo;
     }
-    if (!published && typeof d.total_count === 'number') published = d.total_count >= chapterNo;
     return { ok: true, published: published, total: d.total_count || 0, reason: '' };
   } catch (e) {
     return { ok: false, published: false, total: 0, reason: String((e && e.message) || e) };
@@ -354,11 +380,14 @@ function doneNumbers(progress) {
   return done;
 }
 
-function buildDryRunReport(cfg, i18n, plan, progress, state) {
+function buildDryRunReport(cfg, i18n, plan, progress, state, fromNo, countLimit) {
   const labels = i18n.publish.labels;
   const done = doneNumbers(progress);
-  const pending = plan.chapters.filter(function (c) { return done.indexOf(c.chapterNo) < 0; });
-  const totalWords = plan.chapters.reduce(function (s, c) { return s + c.words; }, 0);
+  let scoped = plan.chapters;
+  if (fromNo > 0) scoped = scoped.filter(function (c) { return c.chapterNo >= fromNo; });
+  if (countLimit > 0) scoped = scoped.slice(0, countLimit);
+  const pending = scoped.filter(function (c) { return done.indexOf(c.chapterNo) < 0; });
+  const totalWords = scoped.reduce(function (s, c) { return s + c.words; }, 0);
   return {
     generatedAt: new Date().toISOString(),
     mode: state.mode,
@@ -372,6 +401,9 @@ function buildDryRunReport(cfg, i18n, plan, progress, state) {
     simulated: state.simulate,
     progressFile: state.progressFile,
     logFile: state.logFile,
+    from: scoped.length ? scoped[0].chapterNo : null,
+    to: scoped.length ? scoped[scoped.length - 1].chapterNo : null,
+    requested: countLimit > 0 ? countLimit : null,
     summary: {
       totalChapters: plan.chapters.length,
       pendingChapters: pending.length,
@@ -386,10 +418,10 @@ function buildDryRunReport(cfg, i18n, plan, progress, state) {
         volumeName: v.volumeName,
         start: v.start,
         end: v.end,
-        chapterCount: plan.chapters.filter(function (c) { return c.volumeAct === v.act; }).length
+        chapterCount: scoped.filter(function (c) { return c.volumeAct === v.act; }).length
       };
     }),
-    submitPlan: plan.chapters.map(function (c) {
+    submitPlan: scoped.map(function (c) {
       return {
         chapterNo: c.chapterNo,
         filename: c.filename,
@@ -430,10 +462,15 @@ function main() {
     logFile: logFile
   };
 
+  ensureReport(cfg);
   const report = readJson(localPath(cfg.report_file));
   const overridesDoc = readJson(localPath(cfg.title_overrides_file));
   const volumesDoc = readJson(localPath(cfg.volume_map_file));
   const plan = buildPlan(cfg, overridesDoc, volumesDoc, report);
+
+  /* --from / --count: incremental range filter for both preview and submit. */
+  const fromNo = parseInt(getArg(FLAG.from) || '0', 10) || 0;
+  const countLimit = parseInt(getArg(FLAG.count) || '0', 10) || 0;
 
   /* DRY RUN: highest-priority safety valve. Return before ANY file write so the
    * progress file (default or --progress-file) is never created or modified.
@@ -441,7 +478,8 @@ function main() {
   if (dryRun) {
     const progress = fs.existsSync(progressFile)
       ? readJson(progressFile) : { completed: [], auditPending: [] };
-    process.stdout.write(JSON.stringify(buildDryRunReport(cfg, i18n, plan, progress, state), null, 2) + '\n');
+    const doc = buildDryRunReport(cfg, i18n, plan, progress, state, fromNo, countLimit);
+    process.stdout.write(JSON.stringify(doc, null, 2) + '\n');
     return;
   }
 
@@ -480,10 +518,6 @@ function main() {
   }
   const session = confirm ? readJson(localPath(cfg.session_file)) : { cookie: '', csrfToken: '' };
   if (confirm) ensureMcpCookies(cfg, session);
-  /* --from / --count: incremental range filter for the web panel resume flow.
-   * Dry-run returns before this point, so its 90-chapter report is unchanged. */
-  const fromNo = parseInt(getArg(FLAG.from) || '0', 10) || 0;
-  const countLimit = parseInt(getArg(FLAG.count) || '0', 10) || 0;
   const done = doneNumbers(progress);
   let pending = plan.chapters.filter(function (c) { return done.indexOf(c.chapterNo) < 0; });
   if (fromNo > 0) pending = pending.filter(function (c) { return c.chapterNo >= fromNo; });
@@ -616,6 +650,18 @@ function main() {
         progress.updatedAt = new Date().toISOString();
         writeJson(progressFile, progress);
       } catch (e) {
+        if (isFatalBrowserError(null, e)) {
+          const reason = String((e && e.message) || e);
+          const msg = '\u7b2c ' + c.chapterNo + ' \u7ae0\u53d1\u5e03\u9875\u542f\u52a8\u5931\u8d25\uff1a' + reason;
+          logEvent(logFile, { at: new Date().toISOString(), chapterNo: c.chapterNo, kind: 'browser-error', message: msg });
+          paused = { chapterNo: c.chapterNo, reason: 'browser-error', message: msg };
+          progress.failed.push({ chapterNo: c.chapterNo, kind: 'browser-error', at: new Date().toISOString() });
+          progress.paused = paused;
+          progress.updatedAt = new Date().toISOString();
+          writeJson(progressFile, progress);
+          results.push({ chapterNo: c.chapterNo, status: 'error', message: msg });
+          break;
+        }
         const retry = await retryPublish(cfg, session, c, null, e, retryOpts);
         if (retry.kind === 'verified' || retry.kind === 'submitted') {
           results.push({ chapterNo: c.chapterNo, status: 'submitted', retried: retry.attempt });

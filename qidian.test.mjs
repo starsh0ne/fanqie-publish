@@ -74,8 +74,11 @@ function nonAscii(f) {
   assert(stFanqie.configPath.indexOf('qidian') < 0, 'fanqie config path polluted');
   const stQ = await get(s, '/api/status?platform=qidian');
   assert.equal(stQ.platform, 'qidian');
-  assert.equal(stQ.cbid, '37766070203989109');
-  assert.equal(stQ.bookId, '37766070203989109');
+  /* Accept the workspace's current CBID (placeholder or real) so the suite
+   * also runs against a developer's live config without touching it. */
+  const expectedCbid = JSON.parse(qcfgOriginal).cbid;
+  assert.equal(stQ.cbid, expectedCbid);
+  assert.equal(stQ.bookId, expectedCbid);
   assert(stQ.configPath.indexOf('qidian') >= 0, 'qidian config path not isolated');
   assert(stQ.progressPath.indexOf('qidian') >= 0, 'qidian progress path not isolated');
   assert.equal(stQ.sessionState, 'none');
@@ -84,19 +87,19 @@ function nonAscii(f) {
   /* 3. CBID parsing with & and ? suffixes */
   const cfg = await post(s, '/api/config', {
     platform: 'qidian',
-    bookUrl: 'https://write.qq.com/portal/booknovels/chaptertmp/CBID/37766070203989109?a=1&b=2'
+    bookUrl: 'https://write.qq.com/portal/booknovels/chaptertmp/CBID/12345678901234567?a=1&b=2'
   });
-  assert.equal(cfg.cbid, '37766070203989109');
-  assert.equal(cfg.bookId, '37766070203989109');
+  assert.equal(cfg.cbid, '12345678901234567');
+  assert.equal(cfg.bookId, '12345678901234567');
   const cfg2 = await post(s, '/api/config', {
     platform: 'qidian',
-    bookUrl: 'https://write.qq.com/portal/booknovels/chaptertmp/CBID/12345678901234567&x'
+    bookUrl: 'https://write.qq.com/portal/booknovels/chaptertmp/CBID/23456789012345678&x'
   });
-  assert.equal(cfg2.cbid, '12345678901234567');
-  /* restore the real CBID used by the rest of the test */
+  assert.equal(cfg2.cbid, '23456789012345678');
+  /* restore the placeholder CBID used by the rest of the test */
   await post(s, '/api/config', {
     platform: 'qidian',
-    bookUrl: 'https://write.qq.com/portal/booknovels/chaptertmp/CBID/37766070203989109'
+    bookUrl: 'https://write.qq.com/portal/booknovels/chaptertmp/CBID/12345678901234567'
   });
   console.log('PASS qidian URL parse cbid=' + cfg.cbid + ' suffix=' + cfg2.cbid);
 
@@ -514,7 +517,7 @@ function nonAscii(f) {
       log: fs.existsSync(lf) ? fs.readFileSync(lf, 'utf8') : ''
     };
   }
-  const pageUrl = 'https://write.qq.com/portal/booknovels/chaptertmp/CBID/37766070203989109/#ccid=-1';
+  const pageUrl = 'https://write.qq.com/portal/booknovels/chaptertmp/CBID/12345678901234567/#ccid=-1';
   const okPage = runPageScenario('inject', {
     url: pageUrl, entryFound: true, dialogFound: true, volumes: [],
     recheckVolumes: [vol2]
@@ -742,6 +745,9 @@ function nonAscii(f) {
   assert(srcPub.indexOf('function textToHtml') >= 0, 'TinyMCE html conversion missing');
   assert(srcPub.indexOf('.setContent(h)') >= 0, 'TinyMCE setContent missing');
   assert(srcPub.indexOf('waitForFunction') >= 0, 'publish model wait missing');
+  assert(srcPub.indexOf('publish-confirm-not-ready') >= 0 &&
+    srcPub.indexOf('waitForFunction(readyFn') >= 0,
+    'confirm button readiness wait missing');
   assert(srcPub.indexOf('publishVolumeList[0]') >= 0 ||
     srcPub.indexOf('publishVolumeList.length') >= 0,
     'structured volume model read missing');

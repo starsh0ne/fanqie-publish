@@ -1,7 +1,9 @@
 /* Mock end-to-end test for the local panel server. Pure ASCII source. */
 import { spawn, execFileSync } from 'node:child_process';
 import assert from 'node:assert';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -19,8 +21,9 @@ function cleanRig() {
 function makeTestRig() {
   cleanRig();
   fs.mkdirSync(path.dirname(FIXTURE_PROGRESS), { recursive: true });
-  for (const f of ['server.mjs', 'preflight.mjs', 'panel.html', 'i18n.zh.json', 'publish.mjs',
-    'title-overrides.json', 'volume-map.json']) {
+  for (const f of ['server.mjs', 'panel.html', 'i18n.zh.json', 'publish.mjs',
+    'qidian-publish.mjs', 'preflight.mjs', 'title-overrides.json', 'volume-map.json',
+    'qidian-config.example.json']) {
     fs.copyFileSync(path.join(process.cwd(), f), path.join(TEST_RIG, f));
   }
   fs.cpSync(path.join(process.cwd(), 'sample-chapters'),
@@ -37,9 +40,17 @@ function makeTestRig() {
       suffix: '\u6d4b\u8bd5\u6807\u9898' + i, body: 'mock body', words: 100
     });
   }
+  const chaptersDir = path.resolve(path.join(TEST_RIG, 'sample-chapters'));
+  const sigItems = fs.readdirSync(chaptersDir)
+    .filter(function (f) { return /\.(md|txt)$/i.test(f); })
+    .map(function (f) {
+      const st = fs.statSync(path.join(chaptersDir, f));
+      return f + ':' + st.size + ':' + st.mtimeMs;
+    }).sort();
+  const signature = crypto.createHash('sha1').update(sigItems.join('|')).digest('hex');
   fs.writeFileSync(path.join(TEST_RIG, 'extracted', 'report.json'),
     JSON.stringify({
-      chapterDir: path.resolve(path.join(TEST_RIG, 'sample-chapters')),
+      chapterDir: chaptersDir, dirSignature: signature,
       chapters: chapters, allPass: true, summary: { totalChapters: 90 }
     }, null, 2) + '\n', 'utf8');
   for (const c of chapters) {
@@ -48,6 +59,7 @@ function makeTestRig() {
   }
   const cfg = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'config.example.json'), 'utf8'));
   cfg.chapter_dir = './sample-chapters';
+  cfg.chapter_list_endpoint = 'http://127.0.0.1:18772/chapters';
   cfg.progress_file = './__tester_tmp__/progress-fixture.json';
   cfg.session_file = './__tester_tmp__/session.json';
   cfg.mcp_cookie_file = './__tester_tmp__/mcp-cookies.json';
@@ -55,10 +67,18 @@ function makeTestRig() {
   fs.writeFileSync(path.join(TEST_RIG, '__tester_tmp__', 'session.json'),
     JSON.stringify({ cookie: 'mock=1', csrfToken: 'mock-csrf-token', savedAt: new Date().toISOString() }) + '\n', 'utf8');
   fs.writeFileSync(FIXTURE_PROGRESS, JSON.stringify({
-    version: 1, bookId: '7709383827772148760', startedAt: null, updatedAt: null,
+    version: 1, bookId: '0000000000000000000', startedAt: null, updatedAt: null,
     completed: [10], auditPending: [], failed: [], paused: null, lastChapterNo: 10
   }, null, 2) + '\n', 'utf8');
 }
+/* Deterministic offline chapter_list stub for the shared test rig: no test
+ * should ever depend on the real fanqienovel.com endpoint. */
+const rigStub = http.createServer(function (rq, rs) {
+  rs.writeHead(200, { 'Content-Type': 'application/json' });
+  rs.end(JSON.stringify({ code: 0, data: { total_count: 0, item_list: [] } }));
+});
+await new Promise(function (r) { rigStub.listen(18772, '127.0.0.1', r); });
+rigStub.unref();
 makeTestRig();
 
 const child = spawn(process.execPath, ['server.mjs', '--mock'], {
@@ -96,12 +116,12 @@ function get(p) { return fetch(BASE + p).then(function (r) { return r.json(); })
   }
   console.log('PASS panel sections');
 
-  var cn = '\u660e\u672b\u65e0\u5996';
+  var cn = 'REPLACE_WITH_BOOK_TITLE';
   var cfg = await post('/api/config', {
     chapterDir: './sample-chapters',
-    bookUrl: 'https://fanqienovel.com/main/writer/chapter-manage/7709383827772148760&' + cn + '?type=1'
+    bookUrl: 'https://fanqienovel.com/main/writer/chapter-manage/0000000000000000000&' + cn + '?type=1'
   });
-  assert.equal(cfg.bookId, '7709383827772148760');
+  assert.equal(cfg.bookId, '0000000000000000000');
   console.log('PASS config bookId=' + cfg.bookId + ' configPath=' + cfg.configPath);
 
   var st = await get('/api/status');
@@ -472,47 +492,322 @@ function get(p) { return fetch(BASE + p).then(function (r) { return r.json(); })
     'qidian pending formula not online-authoritative');
   console.log('PASS static login/csrf/publish signals');
 
-  /* Chapter file import: browser cannot expose absolute paths, so the panel
-   * posts selected .md/.txt contents and expects a relative staged directory. */
-  const impChild = spawn(process.execPath, ['server.mjs'], {
+  /* v1.0.5 regressions: offline preview, online failure refusal, concurrent
+   * confirm lock, source-file signature refresh, CLI range dry-run, escaping. */
+  const v5Port = 18771;
+  const v5Base = 'http://127.0.0.1:' + v5Port;
+  let v5Hits = 0;
+  const v5Stub = http.createServer(function (rq, rs) {
+    v5Hits += 1;
+    if (rq.url.indexOf('/dead') === 0) {
+      rs.writeHead(500, { 'Content-Type': 'text/plain' });
+      rs.end('upstream error');
+      return;
+    }
+    if (rq.url.indexOf('/codeerr') === 0) {
+      rs.writeHead(200, { 'Content-Type': 'application/json' });
+      rs.end(JSON.stringify({ code: -2, data: null, message: '\u53c2\u6570\u6709\u8bef' }));
+      return;
+    }
+    if (rq.url.indexOf('/qok') === 0) {
+      rs.writeHead(200, { 'Content-Type': 'application/json' });
+      rs.end(JSON.stringify({
+        returnCode: 1000000, code: '1000000', returnMsg: 'published chapters',
+        result: { volumes: [{ chapters: [{ chapterNo: 1 }, { chapterNo: 2 }] }] }
+      }));
+      return;
+    }
+    if (rq.url.indexOf('/qerr') === 0) {
+      rs.writeHead(200, { 'Content-Type': 'application/json' });
+      rs.end(JSON.stringify({ returnCode: 1000001, code: '1000001', returnMsg: 'bad param' }));
+      return;
+    }
+    if (rq.url.indexOf('/ok3') === 0) {
+      rs.writeHead(200, { 'Content-Type': 'application/json' });
+      rs.end(JSON.stringify({ code: 0, data: {
+        total_count: 3,
+        item_list: rq.url.indexOf(v5Cfg.book_id) >= 0
+          ? [{ index: 1 }, { index: 2 }, { index: 3 }] : []
+      } }));
+      return;
+    }
+    const body = JSON.stringify({ data: { total_count: 2, item_list: [{ index: 1 }, { index: 2 }] } });
+    if (rq.url.indexOf('/slow') === 0) {
+      setTimeout(function () {
+        rs.writeHead(200, { 'Content-Type': 'application/json' });
+        rs.end(body);
+      }, 400);
+      return;
+    }
+    rs.writeHead(200, { 'Content-Type': 'application/json' });
+    rs.end(body);
+  });
+  await new Promise(function (r) { v5Stub.listen(18770, '127.0.0.1', r); });
+  const v5Cfg = JSON.parse(fs.readFileSync(path.join(TEST_RIG, 'config.json'), 'utf8'));
+  v5Cfg.chapter_dir = './sample-chapters';
+  v5Cfg.chapter_list_endpoint = 'http://127.0.0.1:18770/slow';
+  v5Cfg.session_file = './__tester_tmp__/v5-session.json';
+  v5Cfg.progress_file = './__tester_tmp__/v5-progress.json';
+  fs.writeFileSync(path.join(TEST_RIG, 'config.json'), JSON.stringify(v5Cfg, null, 2) + '\n', 'utf8');
+  fs.writeFileSync(path.join(TEST_RIG, '__tester_tmp__', 'v5-session.json'), JSON.stringify({
+    cookie: 'v5=1', csrfToken: 'v5-csrf-token-0123456789', obtainedAt: new Date().toISOString()
+  }), 'utf8');
+  const v5Child = spawn(process.execPath, ['server.mjs'], {
     cwd: TEST_RIG,
     env: Object.assign({}, process.env, {
-      FANQIE_PORT: '18767', FANQIE_NO_BROWSER: '1',
-      FANQIE_CHROME_PATH: 'C:/__missing__/chrome.exe'
+      FANQIE_PORT: String(v5Port), FANQIE_NO_BROWSER: '1',
+      FANQIE_TEST_PUBLISH_RESULT: fakePath
     }),
     stdio: ['ignore', 'pipe', 'pipe']
   });
-  let impOut = '';
-  impChild.stdout.on('data', function (d) { impOut += d; });
-  impChild.stderr.on('data', function (d) { impOut += d; });
+  let v5Out = '';
+  v5Child.stdout.on('data', function (d) { v5Out += d; });
+  v5Child.stderr.on('data', function (d) { v5Out += d; });
+  const v5Post = function (p, b) {
+    return fetch(v5Base + p, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(b || {})
+    }).then(function (r) { return r.json(); });
+  };
   try {
-    let impReady = false;
+    let ready = false;
     for (let i = 0; i < 60; i++) {
-      try { const r = await fetch('http://127.0.0.1:18767/api/status'); if (r.ok) { impReady = true; break; } } catch (e) { /* retry */ }
+      try { const r = await fetch(v5Base + '/api/status'); if (r.ok) { ready = true; break; } } catch (e) { /* retry */ }
       await new Promise(function (r) { setTimeout(r, 100); });
     }
-    assert(impReady, 'import server not ready: ' + impOut);
-    const two = [
-      { name: 'CH-001.md', content: '# \u7b2c1\u7ae0 \u5bfc\u5165\u6d4b\u8bd5\u4e00\n\n\u6b63\u6587\u4e00\u3002\n\n\u3010\u7b2c1\u7ae0 \u5b8c\u3011\n' },
-      { name: 'CH-002.md', content: '# \u7b2c2\u7ae0 \u5bfc\u5165\u6d4b\u8bd5\u4e8c\n\n\u6b63\u6587\u4e8c\u3002\n\n\u3010\u7b2c2\u7ae0 \u5b8c\u3011\n' }
-    ];
-    const imp = await fetch('http://127.0.0.1:18767/api/import-chapters', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ platform: 'fanqie', files: two })
-    }).then(function (r) { return r.json(); });
-    assert.equal(imp.ok, true, 'import failed: ' + JSON.stringify(imp));
-    assert.equal(imp.chapterCount, 2, 'import detail: ' + JSON.stringify(imp));
-    assert.equal(imp.chapterDir, './.panel-selected-chapters');
-    const impStatus = await fetch('http://127.0.0.1:18767/api/status').then(function (r) { return r.json(); });
-    assert.equal(impStatus.totalLocal, 2);
-    assert.equal(impStatus.pendingCount, 2);
-    const body1 = fs.readFileSync(path.join(TEST_RIG, 'extracted', 'CH-001.txt'), 'utf8');
-    assert(body1.indexOf('\u6b63\u6587\u4e00') >= 0, 'imported body missing');
-    assert(body1.indexOf('\u5bfc\u5165\u6d4b\u8bd5\u4e00') < 0, 'body should not repeat title');
-    console.log('PASS chapter file import -> relative staged dir');
+    assert(ready, 'v1.0.5 server not ready: ' + v5Out);
+
+    v5Hits = 0;
+    const pv = await v5Post('/api/publish', { count: 2, confirm: false });
+    assert.equal(v5Hits, 0, 'preview made online network calls');
+    assert.equal(pv.planned, 2);
+    console.log('PASS v1.0.5 preview zero network calls');
+
+    const first = v5Post('/api/publish', { count: 2, confirm: true });
+    await new Promise(function (r) { setTimeout(r, 80); });
+    const second = await v5Post('/api/publish', { count: 2, confirm: true });
+    assert.equal(second.ok, false);
+    assert.equal(second.paused.reason, 'busy');
+    const firstDoc = await first;
+    assert.equal(Array.isArray(firstDoc.results), true);
+    assert.equal(firstDoc.results.length, 3);
+    console.log('PASS v1.0.5 concurrent confirm blocked');
+
+    v5Cfg.chapter_list_endpoint = 'http://127.0.0.1:18770/dead';
+    fs.writeFileSync(path.join(TEST_RIG, 'config.json'), JSON.stringify(v5Cfg, null, 2) + '\n', 'utf8');
+    const chk = await v5Post('/api/check', {});
+    assert.equal(chk.ok, false);
+    assert(chk.onlineError.indexOf('HTTP 500') >= 0, 'missing online error detail');
+    const refuse = await v5Post('/api/publish', { count: 2, confirm: true });
+    assert.equal(refuse.ok, false);
+    assert.equal(refuse.submitted, false);
+    assert.equal(refuse.paused.reason, 'online-check-failed');
+    console.log('PASS v1.0.5 online check failure refuses publish');
+
+    /* Source-file signature: editing a chapter must refresh report and bodies. */
+    v5Cfg.chapter_list_endpoint = 'http://127.0.0.1:18770/slow';
+    fs.writeFileSync(path.join(TEST_RIG, 'config.json'), JSON.stringify(v5Cfg, null, 2) + '\n', 'utf8');
+    try { fs.unlinkSync(path.join(TEST_RIG, 'extracted', 'report.json')); } catch (e) { /* fresh */ }
+    const seed = await v5Post('/api/config', { chapterDir: './sample-chapters' });
+    assert.equal(seed.chapterCount, 3);
+    const ch1 = path.join(TEST_RIG, 'sample-chapters', 'CH-001.md');
+    const ch1Orig = fs.readFileSync(ch1, 'utf8');
+    const bodyBefore = fs.readFileSync(path.join(TEST_RIG, 'extracted', 'CH-001.txt'), 'utf8');
+    try {
+      const edited = ch1Orig.replace(/^# .*$/m, '# \u7b2c1\u7ae0 \u65b0\u6807\u9898\u5df2\u4fee\u6539')
+        .replace('\u3010\u7b2c1\u7ae0 \u5b8c\u3011', '\u65b0\u589e\u6b63\u6587\u6d4b\u8bd5\u3002\n\n\u3010\u7b2c1\u7ae0 \u5b8c\u3011');
+      fs.writeFileSync(ch1, edited, 'utf8');
+      const saved = await v5Post('/api/config', { chapterDir: './sample-chapters' });
+      assert.equal(saved.chapterCount, 3);
+      const refreshed = JSON.parse(fs.readFileSync(path.join(TEST_RIG, 'extracted', 'report.json'), 'utf8'));
+      assert(refreshed.chapters[0].title.indexOf('\u65b0\u6807\u9898\u5df2\u4fee\u6539') >= 0,
+        'report still stale after editing source chapter');
+      const bodyAfter = fs.readFileSync(path.join(TEST_RIG, 'extracted', 'CH-001.txt'), 'utf8');
+      assert(bodyAfter.indexOf('\u65b0\u589e\u6b63\u6587\u6d4b\u8bd5') >= 0, 'extracted body still stale');
+      assert.notEqual(bodyAfter.trim(), bodyBefore.trim());
+      console.log('PASS v1.0.5 source edit refreshes report and extracted body');
+    } finally {
+      fs.writeFileSync(ch1, ch1Orig, 'utf8');
+    }
+
+    /* Simple-format chapters (no end marker, Chinese numeral title) must still
+     * produce a title-less extracted body and a clean qidian title. */
+    const plainDir = path.join(TEST_RIG, 'plain-chapters');
+    fs.mkdirSync(plainDir, { recursive: true });
+    const plainTitle = '# \u7b2c\u4e00\u7ae0 \u5370\u8bb0\u4e0e\u68c0\u4fee\u5355';
+    const plainText = '\u6d88\u6bd2\u6c34\u7684\u5473\u9053\u662f\u51b7\u7684\u3002';
+    fs.writeFileSync(path.join(plainDir, 'CH-001.md'), plainTitle + '\n\n' + plainText + '\n', 'utf8');
+    try {
+      const pcfg = await v5Post('/api/config', { chapterDir: './plain-chapters' });
+      assert.equal(pcfg.chapterCount, 1);
+      const pbody = fs.readFileSync(path.join(TEST_RIG, 'extracted', 'CH-001.txt'), 'utf8');
+      assert(pbody.indexOf(plainText) >= 0, 'plain-format body missing');
+      assert(pbody.indexOf(plainTitle) < 0, 'plain-format title leaked into body');
+      const qcfgPath = path.join(TEST_RIG, 'test-qidian-config.json');
+      const qcfg = JSON.parse(fs.readFileSync(
+        path.join(process.cwd(), 'qidian-config.example.json'), 'utf8'));
+      qcfg.chapter_dir = './plain-chapters';
+      fs.writeFileSync(qcfgPath, JSON.stringify(qcfg, null, 2) + '\n', 'utf8');
+      const qdry = JSON.parse(execFileSync(process.execPath,
+        ['qidian-publish.mjs', '--config-file', 'test-qidian-config.json',
+          '--dry-run', '--from', '1', '--count', '1'],
+        { cwd: TEST_RIG, encoding: 'utf8' }));
+      assert.equal(qdry.networkCalls, 0);
+      assert.equal(qdry.submitPlan[0].finalTitle,
+        '\u7b2c1\u7ae0 \u5370\u8bb0\u4e0e\u68c0\u4fee\u5355', 'Chinese numeral title duplicated');
+      console.log('PASS v1.0.5 plain-format body sync and Chinese numeral title');
+    } finally {
+      await v5Post('/api/config', { chapterDir: './sample-chapters' });
+      fs.rmSync(plainDir, { recursive: true, force: true });
+      try { fs.unlinkSync(path.join(TEST_RIG, 'test-qidian-config.json')); } catch (e) { /* ignore */ }
+    }
+
+    /* Built-in local folder browser: real dirs/files + absolute path auto-resolve. */
+    const browsed = await get('/api/dirs?path=' + encodeURIComponent(path.resolve(TEST_RIG, 'sample-chapters')));
+    assert.equal(browsed.ok, true);
+    assert.equal(browsed.current, path.resolve(TEST_RIG, 'sample-chapters'));
+    assert(browsed.files.length === 3, 'folder browser must show real chapter files');
+    assert(browsed.files[0].name === 'CH-001.md');
+    assert(browsed.parent && browsed.roots.length > 0);
+    const outside = await get('/api/dirs?path=' + encodeURIComponent('\\\\untrusted-host\\share'));
+    assert.equal(outside.ok, false);
+    console.log('PASS v1.0.5 folder browser lists real files and blocks UNC');
+
+    const uniqueName = 'v105-unique-chapters';
+    const uniqueDir = path.join(TEST_RIG, uniqueName);
+    fs.mkdirSync(uniqueDir, { recursive: true });
+    const uniqueFile = path.join(uniqueDir, 'CH-001.md');
+    fs.writeFileSync(uniqueFile, '# \u7b2c1\u7ae0 \u6d4b\u8bd5\n\n\u6b63\u6587\u5185\u5bb9\n', 'utf8');
+    try {
+      const picked = await post('/api/resolve-dir', {
+        name: uniqueName, files: [{ name: 'CH-001.md', size: fs.statSync(uniqueFile).size }]
+      });
+      assert.equal(picked.ok, true);
+      assert.equal(picked.matches[0].path, uniqueDir);
+      const autoSaved = await v5Post('/api/config', { chapterDir: uniqueName });
+      assert.equal(autoSaved.ok, true);
+      assert.equal(autoSaved.chapterDir, uniqueDir, 'relative folder name was not resolved to absolute path');
+      assert.equal(autoSaved.chapterCount, 1);
+      console.log('PASS v1.0.5 picked folder auto-resolves to absolute path');
+    } finally {
+      await v5Post('/api/config', { chapterDir: './sample-chapters' });
+      fs.rmSync(uniqueDir, { recursive: true, force: true });
+    }
+
+    /* A missing relative path must NEVER be saved as ok:true. */
+    const beforeCfg = fs.readFileSync(path.join(TEST_RIG, 'config.json'), 'utf8');
+    const missing = 'v105-no-such-chapter-dir';
+    const badDir = await v5Post('/api/config', { chapterDir: missing });
+    assert.equal(badDir.ok, false);
+    assert(badDir.message.indexOf('chapterDirMissing') >= 0);
+    assert.equal(fs.readFileSync(path.join(TEST_RIG, 'config.json'), 'utf8'), beforeCfg);
+    console.log('PASS v1.0.5 missing chapterDir rejected without saving');
+
+    /* A non-zero API code must NEVER be treated as "0 published chapters". */
+    v5Cfg.chapter_list_endpoint = 'http://127.0.0.1:18770/codeerr';
+    fs.writeFileSync(path.join(TEST_RIG, 'config.json'), JSON.stringify(v5Cfg, null, 2) + '\n', 'utf8');
+    const apiErr = await v5Post('/api/check', {});
+    assert.equal(apiErr.ok, false);
+    assert(apiErr.onlineError.indexOf('code=-2') >= 0, 'API error code swallowed as zero chapters');
+    const apiErrPub = await v5Post('/api/publish', { count: 2, confirm: true });
+    assert.equal(apiErrPub.ok, false);
+    assert.equal(apiErrPub.paused.reason, 'online-check-failed');
+    console.log('PASS v1.0.5 chapter_list API error refuses publish');
+
+    /* BOOK_ID placeholder in chapter_list_endpoint is auto-materialized. */
+    v5Cfg.chapter_list_endpoint = 'http://127.0.0.1:18770/ok3?book_id=REPLACE_WITH_BOOK_ID';
+    fs.writeFileSync(path.join(TEST_RIG, 'config.json'), JSON.stringify(v5Cfg, null, 2) + '\n', 'utf8');
+    const fixed = await v5Post('/api/config', { chapterDir: './sample-chapters' });
+    assert.equal(fixed.ok, true);
+    const fixedDisk = JSON.parse(fs.readFileSync(path.join(TEST_RIG, 'config.json'), 'utf8'));
+    assert.equal(fixedDisk.chapter_list_endpoint.indexOf('REPLACE_WITH_BOOK_ID') < 0, true);
+    assert(fixedDisk.chapter_list_endpoint.indexOf(v5Cfg.book_id) >= 0,
+      'BOOK_ID placeholder not replaced');
+    const ok3 = await v5Post('/api/check', {});
+    assert.equal(ok3.ok, true);
+    assert.equal(ok3.ck.publishedCount, 3);
+    assert.equal(ok3.ck.resumeFrom, 4);
+    console.log('PASS v1.0.5 chapter_list BOOK_ID placeholder materialized');
+
+    /* Qidian config save materializes REPLACE_WITH_CBID in template URLs. */
+    const qid = '12345678901234567';
+    const qcfgSaved = await v5Post('/api/config', {
+      platform: 'qidian', chapterDir: './sample-chapters',
+      bookUrl: 'https://write.qq.com/portal/booknovels/chaptertmp/CBID/' + qid + '/addType/1.html'
+    });
+    assert.equal(qcfgSaved.ok, true);
+    assert.equal(qcfgSaved.cbid, qid);
+    const qDisk = JSON.parse(fs.readFileSync(path.join(TEST_RIG, 'qidian-config.json'), 'utf8'));
+    assert.equal(qDisk.publish_page.indexOf('REPLACE_WITH_CBID') < 0, true);
+    assert(qDisk.publish_page.indexOf(qid) >= 0, 'publish_page still has placeholder CBID');
+    console.log('PASS v1.0.5 qidian URL placeholders materialized');
+
+    /* Qidian Contentv3 success code is 1000000 (not Fanqie's 0). A successful
+     * "0 published chapters" response must not be misread as an API error. */
+    const qd = JSON.parse(fs.readFileSync(path.join(TEST_RIG, 'qidian-config.example.json'), 'utf8'));
+    qd.chapter_dir = './sample-chapters';
+    qd.chapter_list_endpoint = 'http://127.0.0.1:18770/qok';
+    qd.progress_file = './__tester_tmp__/q-progress.json';
+    qd.session_file = './__tester_tmp__/q-session.json';
+    fs.writeFileSync(path.join(TEST_RIG, 'qidian-config.json'), JSON.stringify(qd, null, 2) + '\n', 'utf8');
+    fs.writeFileSync(path.join(TEST_RIG, '__tester_tmp__', 'q-session.json'),
+      JSON.stringify({ cookie: 'q=1' }) + '\n', 'utf8');
+    const qOk = await v5Post('/api/check', { platform: 'qidian' });
+    assert.equal(qOk.ok, true, 'qidian success code 1000000 misread as error: ' + qOk.onlineError);
+    assert.equal(qOk.onlineTotal, 2);
+    assert.equal(qOk.ck.resumeFrom, 3);
+    qd.chapter_list_endpoint = 'http://127.0.0.1:18770/qerr';
+    fs.writeFileSync(path.join(TEST_RIG, 'qidian-config.json'), JSON.stringify(qd, null, 2) + '\n', 'utf8');
+    const qErr = await v5Post('/api/check', { platform: 'qidian' });
+    assert.equal(qErr.ok, false);
+    assert(qErr.onlineError.indexOf('1000001') >= 0, 'qidian API error swallowed');
+    const qRefuse = await v5Post('/api/publish', { platform: 'qidian', count: 2, confirm: true });
+    assert.equal(qRefuse.ok, false);
+    assert.equal(qRefuse.paused.reason, 'online-check-failed');
+    console.log('PASS v1.0.5 qidian success code 1000000 accepted, real API error refuses publish');
   } finally {
-    impChild.kill();
+    v5Child.kill();
+    v5Stub.close();
   }
+
+  const dryRange = JSON.parse(execFileSync(process.execPath,
+    ['publish.mjs', '--dry-run', '--from', '2', '--count', '1'],
+    { cwd: TEST_RIG, encoding: 'utf8' }));
+  assert.equal(dryRange.submitPlan.length, 1);
+  assert.equal(dryRange.submitPlan[0].chapterNo, 2);
+  assert.equal(dryRange.networkCalls, 0);
+  console.log('PASS v1.0.5 CLI dry-run honors range');
+
+  const panelEsc = fs.readFileSync(path.join(TEST_RIG, 'panel.html'), 'utf8');
+  assert(panelEsc.indexOf('esc(msg)') >= 0, 'panel log lacks HTML escaping');
+  assert(panelEsc.indexOf('r.ok===false') >= 0, 'panel ignores failed API responses');
+  assert(panelEsc.indexOf('dirModalUse') >= 0, 'panel lacks built-in folder browser');
+  assert(panelEsc.indexOf('webkitdirectory') >= 0, 'panel lost native folder picker');
+  assert(panelEsc.indexOf('api/resolve-dir') >= 0, 'native picker does not auto-resolve path');
+  assert(panelEsc.indexOf('AbortController') >= 0, 'panel cannot cancel QR wait');
+  const tpl = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'config.example.json'), 'utf8'));
+  assert.equal(tpl.chapter_dir, './sample-chapters');
+  assert.equal(tpl.chrome_path, '');
+  const srvSrc = fs.readFileSync(path.join(TEST_RIG, 'server.mjs'), 'utf8');
+  assert(srvSrc.indexOf(': realWritableConfigPath') >= 0,
+    'server writes runtime config into config.example.json');
+  assert(/^0+$/.test(tpl.book_id), 'template still carries a real book_id');
+  assert(tpl.book_url.indexOf('REPLACE_WITH_BOOK_TITLE') >= 0,
+    'template book_url still carries a real book title');
+  const qSrc = fs.readFileSync(path.join(TEST_RIG, 'qidian-publish.mjs'), 'utf8');
+  assert(qSrc.indexOf('publish-click-fallback') < 0, 'qidian still has blind second click');
+  assert(qSrc.indexOf('maxNo > maxLocal') >= 0, 'qidian calibration still hard-codes 90');
+  assert(qSrc.indexOf('default-volume-direct') >= 0,
+    'single-volume mode still waits for volume indicator');
+  assert(qSrc.indexOf('REPLACE_WITH_CBID') >= 0,
+    'publishUrl missing placeholder fallback');
+  assert(srvSrc.indexOf('n !== 1000000 && n !== 0') >= 0,
+    'parseQidianVolumes lost Qidian success code 1000000');
+  assert(qSrc.indexOf('creation-notice-still-open') >= 0 &&
+    qSrc.indexOf('label[for="creationConfirm"]') >= 0 &&
+    qSrc.indexOf('creation-check') >= 0,
+    'qidian first-chapter creation notice not hardened');
+  console.log('PASS v1.0.5 static regression guards');
 
   console.log('ALL PASS');
   child.kill();

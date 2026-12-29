@@ -15,7 +15,7 @@
   "login_url": "https://write.qq.com/portal/dashboard/books",
   "publish_page": "https://write.qq.com/portal/booknovels/chaptertmp/CBID/REPLACE_WITH_CBID/#ccid=-1",
   "title_pattern": "第{N}章 {TITLE}",
-  "source_title_regex": "^第(\\d+)章\\s*(.*)$",
+  "source_title_regex": "^第([0-9零〇一二三四五六七八九十百千万]+)章\\s*(.*)$",
   "volume_mode": "auto",
   "single_volume_mode": true,
   "expected_volume_name": "",

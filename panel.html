@@ -53,6 +53,23 @@
   .seg{display:inline-flex;border:1px solid var(--line);border-radius:6px;overflow:hidden}
   .seg button{border-radius:0;background:#eef2f7;color:var(--txt)}
   .seg button.on{background:var(--brand);color:#fff}
+  .modal{position:fixed;inset:0;background:rgba(15,20,25,.45);display:flex;align-items:center;justify-content:center;z-index:99}
+  .modal .box{background:#fff;border-radius:8px;width:min(720px,92vw);max-height:82vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 12px 40px rgba(0,0,0,.2)}
+  .modal .mh{padding:12px 16px;border-bottom:1px solid var(--line);display:flex;gap:8px;align-items:center}
+  .modal .mh b{flex:none}
+  .modal .mbody{padding:10px 16px;overflow:auto;flex:1;min-height:220px}
+  .modal .mfoot{padding:10px 16px;border-top:1px solid var(--line);display:flex;gap:8px;justify-content:flex-end;align-items:center}
+  .modal .roots{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+  .modal .roots button{padding:4px 9px;font-size:12px;background:#eef2f7;color:var(--txt);border:1px solid var(--line)}
+  .modal .item{padding:6px 8px;border-bottom:1px solid #f0f1f3;display:flex;justify-content:space-between;gap:10px;cursor:pointer;border-radius:4px}
+  .modal .item:hover{background:#eef4ff}
+  .modal .item.dir{font-weight:600}
+  .modal .item.file{color:var(--sub);cursor:default}
+  .modal .item .meta{color:var(--sub);font-size:12px;font-weight:400}
+  .modal .sec{font-size:12px;color:var(--sub);margin:10px 0 4px}
+  .modal .empty{color:var(--sub);font-size:12px;padding:6px 0}
+  .modal .warn-box{display:none;background:var(--warnbg);color:var(--warn);border:1px solid #ffbb96;border-radius:5px;
+    padding:8px 10px;font-size:12px;margin-bottom:8px}
 </style>
 </head>
 <body>
@@ -94,8 +111,9 @@
     <div class="row">
       <label>章节目录</label>
       <input type="text" id="chapterDir" placeholder="含中文的绝对路径，例如 D:\Desktop\chapters">
-      <button class="ghost" id="btnPick">选择章节文件</button>
-      <input type="file" id="dirPicker" multiple accept=".md,.txt" style="display:none">
+      <button class="ghost" id="btnPick">选择目录</button>
+      <button class="ghost" id="btnBrowse">浏览文件</button>
+      <input type="file" id="dirPicker" webkitdirectory directory multiple style="display:none">
     </div>
     <div class="row">
       <label id="bookUrlLabel">番茄书本 URL</label>
@@ -111,7 +129,31 @@
       <input type="number" id="count" value="10" min="1" max="90">
       <span class="hint">默认 10 章，建议分批</span>
     </div>
-    <div class="hint" id="cfgHint">两种方式二选一：① 直接粘贴章节目录的绝对路径（含中文也可以），点「保存设置」；② 点「选择章节文件」，进入章节目录后 Ctrl+A 全选 .md/.txt 文件，面板会把它们导入到项目内的 .panel-selected-chapters 并自动设为当前章节目录（无需绝对路径）。</div>
+    <div class="hint" id="cfgHint">点「选择目录」用系统文件夹选择器定位，选中后自动匹配完整绝对路径并保存；想先看看目录里有哪些章节文件，可点「浏览文件」。也可手动粘贴绝对路径（含中文也可以）。</div>
+  </div>
+
+  <div class="modal" id="dirModal" style="display:none">
+    <div class="box">
+      <div class="mh">
+        <b>浏览本机章节目录</b>
+        <input type="text" id="dirModalPath" placeholder="输入绝对路径后回车跳转">
+        <button id="dirModalGo">跳转</button>
+        <button class="ghost" id="dirModalClose">关闭</button>
+      </div>
+      <div class="mbody">
+        <div class="warn-box" id="dirModalWarn"></div>
+        <div class="roots" id="dirModalRoots"></div>
+        <div class="sec" id="dirModalCrumb"></div>
+        <div id="dirModalDirs"></div>
+        <div class="sec" id="dirModalFileTitle"></div>
+        <div id="dirModalFiles"></div>
+      </div>
+      <div class="mfoot">
+        <span class="hint" id="dirModalStatus"></span>
+        <button class="ghost" id="dirModalCancel">取消</button>
+        <button id="dirModalUse">选用此目录</button>
+      </div>
+    </div>
   </div>
 
   <div class="card">
@@ -144,10 +186,17 @@
 var $=function(id){return document.getElementById(id)};
 var currentPlatform='fanqie';
 var I18N={};
+var isLoggedIn=false;
+var loginController=null;
+function esc(s){
+  return String(s==null?'':s).replace(/[&<>"']/g,function(c){
+    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
+  });
+}
 function log(msg){
   var el=$('log');
   var t=new Date().toLocaleTimeString('zh-CN',{hour12:false});
-  el.innerHTML+='<div><span class="t">['+t+']</span> '+msg+'</div>';
+  el.innerHTML+='<div><span class="t">['+t+']</span> '+esc(msg)+'</div>';
   el.scrollTop=el.scrollHeight;
 }
 async function api(url,body){
@@ -211,15 +260,19 @@ async function loadStatus(){
   applyPlatformUI(currentPlatform);
   $('env').textContent='本地服务 · '+(s.mock?'MOCK 模式（假数据，不真提交）':'正式模式')+' · 监听 127.0.0.1';
   setBadge(s.loginValid,s.sessionSource,s.sessionState);
+  isLoggedIn=!!s.loginValid;
   $('chapterDir').value=s.chapterDir||'';
   $('bookUrl').value=s.bookUrl||'';
   $('bookId').textContent=(s.cbid||s.bookId)||'—';
-  $('published').textContent=s.publishedCount;
+  $('published').textContent=s.onlineLoaded===false?'未检测':(s.publishedCount+' 章');
   $('resume').textContent=s.resumeFrom?('第 '+s.resumeFrom+' 章'):'—';
   $('pending').textContent=s.pendingCount;
-  $('checkHint').textContent='对比线上章节与本地 '+s.totalLocal+' 章，计算续发起点';
+  $('checkHint').textContent=s.onlineLoaded===false
+    ?'尚未联机检测线上章节，请点「检测已发布章节」'
+    :'对比线上章节与本地 '+s.totalLocal+' 章，计算续发起点';
   $('platformFiles').textContent='config: '+(s.configPath||'—')+' | progress: '+(s.progressPath||'—');
-  log('['+currentPlatform+'] 已发布 '+s.publishedCount+' 章，续发起点第 '+s.resumeFrom+' 章，待发 '+s.pendingCount+' 章');
+  log('['+currentPlatform+'] '+(s.onlineLoaded===false?'尚未检测线上':'已发布 '+s.publishedCount+' 章')
+    +'，续发起点第 '+s.resumeFrom+' 章，待发 '+s.pendingCount+' 章');
   if(s.warning) log('[提示] '+s.warning);
 }
 $('platform').onchange=function(){
@@ -231,45 +284,149 @@ $('platform').onchange=function(){
   loadStatus().catch(function(e){ log('[错误] '+e+'; 请确认已执行 npm install 并重启面板') });
 };
 $('btnLogin').onclick=async function(){
-  log('[登录] 请求扫码登录（'+currentPlatform+'）…');
-  var r=await api('/api/login',{});
-  if(r.ok){ setBadge(true,r.source); log('[登录] 成功，来源 '+r.source+(r.mock?'（mock）':'')); }
-  else log('[登录] 失败：'+(r.message||r.error||'未知'));
+  var btn=$('btnLogin');
+  if(loginController){
+    loginController.abort();
+    log('[登录] 已取消等待，正在关闭扫码浏览器…');
+    return;
+  }
+  if(isLoggedIn){
+    var again=window.confirm('当前已是登录状态。确定要重新扫码并覆盖现有会话吗？\n（等待扫码时再次点击此按钮可取消）');
+    if(!again){ log('[登录] 已取消：当前会话仍有效'); return; }
+  }
+  var label=btn.textContent;
+  loginController=new AbortController();
+  btn.disabled=false;
+  btn.textContent='取消扫码';
+  log('[登录] 正在启动本机 Chrome/Edge 并等待扫码（最长约 3 分钟），请在弹出的浏览器窗口完成扫码；可点此按钮取消…');
+  try{
+    var resp=await fetch('/api/login',{method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({platform:currentPlatform,force:isLoggedIn}),
+      signal:loginController.signal});
+    var r=await resp.json().catch(function(){return {ok:false,message:'HTTP '+resp.status}});
+    if(r.ok){
+      setBadge(true,r.source); isLoggedIn=true;
+      log(r.alreadyValid?'[登录] 当前会话仍有效，无需重新扫码':'[登录] 成功，来源 '+r.source+(r.mock?'（mock）':''));
+    }else log('[登录] 失败：'+(r.message||r.error||'未知'));
+  }catch(e){
+    log(loginController.signal.aborted?'[登录] 已取消等待，会话未改动':'[登录] 请求失败：'+e);
+  }
+  finally{ loginController=null; btn.disabled=false; btn.textContent=label; }
 };
 $('bookUrl').oninput=function(){ $('bookId').textContent=extractId(this.value,currentPlatform)||'—' };
 $('btnPick').onclick=function(){ $('dirPicker').click() };
 $('dirPicker').onchange=async function(){
-  var files=[];
-  for(var i=0;i<(this.files||[]).length;i++){
-    var f=this.files[i];
-    if(/\.(md|txt)$/i.test(f.name)) files.push({name:f.name,content:await f.text()});
+  var files=Array.from(this.files||[]);
+  if(!files.length) return;
+  var rel=files[0].webkitRelativePath||files[0].name;
+  var folder=rel.split('/')[0];
+  var chapters=[];
+  for(var i=0;i<files.length;i++){
+    var f=files[i];
+    if(/\.(md|txt)$/i.test(f.name)) chapters.push({name:f.name,size:f.size});
+  }
+  var r=await api('/api/resolve-dir',{name:folder,files:chapters});
+  if(r.ok && r.matches && r.matches.length){
+    var best=r.matches[0];
+    $('chapterDir').value=best.path;
+    log('[目录] '+folder+'：共 '+files.length+' 个文件，其中 '+chapters.length+' 个 .md/.txt；自动定位为 '+best.path);
+    $('cfgHint').textContent='已定位到「'+best.path+'」（'+chapters.length+' 个章节文件），正在保存设置…';
+    await saveConfig();
+  }else{
+    $('chapterDir').value=folder;
+    $('cfgHint').textContent='已选择「'+folder+'」（'+chapters.length+' 个 .md/.txt），但未能自动定位绝对路径；请补全为完整路径（如 D:\\Desktop\\'+folder+'），或点「浏览文件」直接选取。';
+    log('[目录] '+folder+'：共 '+files.length+' 个文件，其中 '+chapters.length+' 个 .md/.txt（自动定位失败，请补全绝对路径）');
+    $('chapterDir').focus(); $('chapterDir').select();
   }
   this.value='';
-  if(!files.length){ log('[章节] 未选择任何 .md/.txt 文件'); return; }
-  log('[章节] 已读取 '+files.length+' 个文件，正在导入并重建章节报告…');
-  try{
-    var r=await api('/api/import-chapters',{platform:currentPlatform,files:files});
-    if(!r.ok){ log('[章节] 导入失败：'+(r.message||r.error||'未知')); return; }
-    $('chapterDir').value=r.chapterDir;
-    $('cfgHint').textContent='已导入 '+r.chapterCount+' 章（'+r.files.slice(0,5).join('、')
-      +(r.files.length>5?' 等':'')+'）到 '+(r.chapterDir||'')+'，并设为当前章节目录。'
-      +(r.warning?' 提示：'+r.warning:'');
-    log('[章节] 导入完成：'+r.chapterCount+' 章，当前目录 '+(r.chapterDir||'')
-      +(r.warning?' · 提示：'+r.warning:''));
-    await loadStatus();
-  }catch(e){ log('[章节] 导入失败：'+e); }
 };
-$('btnSave').onclick=async function(){
+function dirModalShow(on){ $('dirModal').style.display=on?'flex':'none'; }
+function dirModalRender(d){
+  if(!d || !d.ok){
+    $('dirModalWarn').style.display='none';
+    $('dirModalStatus').textContent=(d&&d.message)||'目录读取失败';
+    $('dirModalDirs').innerHTML='<div class="empty">请点击上方快捷入口，或在输入框填写存在的绝对路径后点「跳转」</div>';
+    $('dirModalFiles').innerHTML='';
+    return;
+  }
+  $('dirModalPath').value=d.current;
+  if(d.warning){
+    $('dirModalWarn').style.display='block';
+    $('dirModalWarn').textContent='原路径不存在：'+d.warning+'。下面已列出可用目录，点文件夹进入，或点「选用此目录」使用当前显示的目录。';
+  }else $('dirModalWarn').style.display='none';
+  $('dirModalStatus').textContent=d.warning
+    ?('提示：'+d.warning+'；已显示可用目录，请点选下方文件夹')
+    :('当前目录：'+d.current+'（'+(d.chapterCount||0)+' 个 .md/.txt）');
+  var roots='';
+  for(var i=0;i<(d.roots||[]).length;i++){
+    roots+='<button type="button" data-path="'+esc(d.roots[i].path)+'">'+esc(d.roots[i].label)+'</button>';
+  }
+  $('dirModalRoots').innerHTML=roots;
+  var crumb='';
+  if(d.parent) crumb+='<button type="button" class="ghost" data-path="'+esc(d.parent)+'">↑ 上一级</button> ';
+  crumb+='<span class="mono">'+esc(d.current)+'</span>';
+  $('dirModalCrumb').innerHTML=crumb;
+  var dirs='';
+  for(var j=0;j<(d.dirs||[]).length;j++){
+    var x=d.dirs[j];
+    dirs+='<div class="item dir" data-path="'+esc(x.path)+'"><span>📁 '+esc(x.name)+'</span><span class="meta">点此进入 →</span></div>';
+  }
+  $('dirModalDirs').innerHTML=dirs||'<div class="empty">无子文件夹</div>';
+  $('dirModalFileTitle').textContent='当前目录章节文件（'+(d.chapterCount||0)+' 个'+(d.truncated?'，仅显示前 400 个':'')+'）';
+  var files='';
+  for(var k=0;k<(d.files||[]).length;k++){
+    var f=d.files[k];
+    files+='<div class="item file"><span>'+esc(f.name)+'</span><span class="meta">'+Math.max(1,Math.round(f.size/1024))+' KB</span></div>';
+  }
+  $('dirModalFiles').innerHTML=files||'<div class="empty">此目录没有 .md / .txt 章节文件，请进入子目录查看</div>';
+}
+async function dirModalBrowse(p){
+  var url='/api/dirs'+(p?'?path='+encodeURIComponent(p):'');
+  try{ dirModalRender(await api(url)); }
+  catch(e){ dirModalRender({ ok:false, message:'目录读取失败：'+e }); }
+}
+$('btnBrowse').onclick=function(){
+  dirModalShow(true);
+  dirModalBrowse($('chapterDir').value||'');
+};
+$('dirModalClose').onclick=function(){ dirModalShow(false) };
+$('dirModalCancel').onclick=function(){ dirModalShow(false) };
+$('dirModalGo').onclick=function(){ dirModalBrowse($('dirModalPath').value) };
+$('dirModalPath').onkeydown=function(e){ if(e.key==='Enter') dirModalBrowse(this.value) };
+$('dirModal').onclick=function(e){
+  var t=e.target;
+  while(t && t!==$('dirModal')){
+    if(t.getAttribute && t.getAttribute('data-path')){ dirModalBrowse(t.getAttribute('data-path')); return; }
+    t=t.parentNode;
+  }
+  if(e.target===$('dirModal')) dirModalShow(false);
+};
+$('dirModalUse').onclick=function(){
+  var p=$('dirModalPath').value.trim();
+  if(!p) return;
+  $('chapterDir').value=p;
+  dirModalShow(false);
+  saveConfig();
+};
+async function saveConfig(){
   var r=await api('/api/config',{chapterDir:$('chapterDir').value,bookUrl:$('bookUrl').value});
+  if(r.ok===false){
+    var why=r.message||r.warning||r.error||'未知';
+    log('[错误] 保存设置失败：'+why);
+    $('cfgHint').textContent='目录诊断：'+why+'（请用「选择目录」选取存在的章节目录）';
+    return;
+  }
+  if(r.chapterDir) $('chapterDir').value=r.chapterDir;
   $('bookId').textContent=r.cbid||r.bookId||'—';
   log('[设置] 已保存：'+currentPlatform+' id='+(r.cbid||r.bookId)
-    +' · 本地 '+r.chapterCount+' 章'
+    +' · 本地 '+r.chapterCount+' 章 · 目录 '+(r.chapterDir||'')
     +(r.warning?' · 警告：'+r.warning:'')
     +(r.mock?'（写入临时副本 '+r.configPath+'）':''));
-  if(r.warning) $('cfgHint').textContent='目录诊断：'+r.warning+'（请把上方路径改为真实存在的章节目录，或用「选择章节文件」导入）';
+  if(r.warning) $('cfgHint').textContent='目录诊断：'+r.warning;
   else $('cfgHint').textContent='已按「'+(r.chapterDir||'')+'」重建章节报告与正文预览（'+r.chapterCount+' 章）；可点「检测已发布章节」继续。';
-  await loadStatus().catch(function(){});
-};
+}
+$('btnSave').onclick=saveConfig;
 $('btnCheck').onclick=async function(){
   log('[检测] 正在对比线上与本地章节（'+currentPlatform+'）…');
   var r=await api('/api/check',{});
@@ -278,13 +435,16 @@ $('btnCheck').onclick=async function(){
   $('published').textContent=c.publishedCount+' 章';
   $('resume').textContent='第 '+c.resumeFrom+' 章';
   $('pending').textContent=c.pendingCount;
-  $('checkHint').textContent='对比线上章节与本地 '+c.totalLocal+' 章，计算续发起点';
   log('[检测] 线上已发布 '+c.publishedCount+' 章 / 本地 '+c.totalLocal+' 章 / 已完成(进度) '+c.completedCount+' 章');
-  log('[检测] 续发起点 第 '+c.resumeFrom+' 章，待发 '+c.pendingCount+' 章（已发章节不重复发）');
+  if(c.completedCount>c.publishedCount){
+    log('[检测] 其中 '+(c.completedCount-c.publishedCount)+' 章已提交但线上列表未显示（通常审核中），为避免重复发布不重发');
+  }
+  log('[检测] 续发'+currentPlatform+' 第 '+c.resumeFrom+' 章，待发 '+c.pendingCount+' 章（已发章节不重复发）');
 };
 $('btnPublish').onclick=async function(){
   var count=Math.max(1,Math.min(90,parseInt($('count').value,10)||10));
   var prev=await api('/api/publish',{count:count,confirm:false});
+  if(prev.ok===false){ log('[错误] 预览失败：'+(prev.message||prev.error||'未知')); return; }
   if(!prev.planned){ log('[发布] 无待发章节，无需发布'); return; }
   log('[预览] 将发第 '+prev.from+'–'+prev.to+' 章，共 '+prev.planned+' 章：'+
     prev.chapters.map(function(n){return '第'+n+'章'}).join('、'));
@@ -292,7 +452,11 @@ $('btnPublish').onclick=async function(){
   if(!ok){ log('[发布] 已取消（未提交）'); return; }
   $('progress').style.width='10%';
   log('[发布] 已二次确认，进入提交…');
-  var r=await api('/api/publish',{count:count,confirm:true});
+  var btn=$('btnPublish');
+  btn.disabled=true;
+  var r;
+  try{ r=await api('/api/publish',{count:count,confirm:true}); }
+  finally{ btn.disabled=false; }
   var rows=Array.isArray(r.results)?r.results:[];
   var i=0;
   var timer=setInterval(function(){
@@ -312,7 +476,11 @@ $('btnPublish').onclick=async function(){
   },220);
 };
 api('/api/i18n').then(function(d){ I18N=d||{}; }).catch(function(){});
-loadStatus().catch(function(e){ log('[错误] '+e) });
+loadStatus().catch(function(e){
+  $('loginBadge').className='badge bad';
+  $('loginBadge').innerHTML='<span class="dot"></span>检测失败，请刷新';
+  log('[错误] 状态检测失败：'+e+'；请确认面板服务已启动，或刷新页面重试');
+});
 </script>
 </body>
 </html>

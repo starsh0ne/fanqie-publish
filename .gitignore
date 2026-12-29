@@ -16,7 +16,6 @@ prog-test.json
 
 # 从本地章节提取的正文预览与报告（含作品正文，不随仓库发布）
 extracted/
-.panel-selected-chapters/
 
 # 开发与临时文件
 README.dev.md
@@ -32,8 +31,9 @@ __pycache__/
 .DS_Store
 Thumbs.db
 
-# WorkBuddy 项目内部数据
+# WorkBuddy 项目内部数据（含本机工作日志，绝不入库）
 .workbuddy-ai/
+.workbuddy/
 
 # 跨 Agent 交接运行时状态
 .handoff/identity.local.json

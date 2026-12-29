@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import http from 'node:http';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { spawn, execFileSync } from 'node:child_process';
 
@@ -15,7 +16,10 @@ const MOCK = process.argv.indexOf('--mock') >= 0 || process.env.FANQIE_MOCK === 
 const NO_BROWSER = MOCK || process.env.FANQIE_NO_BROWSER === '1';
 const BASE_PORT = parseInt(process.env.FANQIE_PORT || '31415', 10);
 
-function jread(f) { return JSON.parse(fs.readFileSync(f, 'utf8')); }
+function jread(f) {
+  try { return JSON.parse(fs.readFileSync(f, 'utf8')); }
+  catch (e) { throw new Error('invalid JSON in ' + f + ': ' + String((e && e.message) || e)); }
+}
 function jwrite(f, o) {
   fs.mkdirSync(path.dirname(f), { recursive: true });
   fs.writeFileSync(f, JSON.stringify(o, null, 2) + '\n', 'utf8');
@@ -23,19 +27,221 @@ function jwrite(f, o) {
 function localPath(p) { return path.isAbsolute(p) ? p : path.join(__dirname, p); }
 function i18n() { return jread(path.join(__dirname, 'i18n.zh.json')); }
 
+/* ---------- local directory browser: real folders/files for the panel picker ---------- */
+const SKIP_DIR_NAMES = new Set([
+  'node_modules', '.git', '.workbuddy', '.handoff', 'extracted', 'AppData',
+  '$RECYCLE.BIN', 'System Volume Information', 'Windows', 'Program Files',
+  'Program Files (x86)', 'ProgramData'
+]);
+function browseRoots() {
+  const out = [];
+  const add = function (p) {
+    if (!p) return;
+    const r = path.resolve(p);
+    try { if (fs.existsSync(r) && out.indexOf(r) < 0) out.push(r); } catch (e) { /* ignore */ }
+  };
+  add(os.homedir());
+  add(__dirname);
+  if (process.platform === 'win32') {
+    for (const d of ['C:', 'D:', 'E:', 'F:', 'G:']) add(d + '\\');
+  } else add('/');
+  return out;
+}
+function quickRoots() {
+  const out = [];
+  const add = function (label, p) {
+    if (!p) return;
+    const r = path.resolve(p);
+    try {
+      if (fs.existsSync(r) && !out.some(function (x) { return x.path === r; })) {
+        out.push({ label: label, path: r });
+      }
+    } catch (e) { /* ignore */ }
+  };
+  add('project', __dirname);
+  if (process.platform === 'win32') {
+    for (const d of ['C:', 'D:', 'E:', 'F:']) add('Desktop (' + d + ')', d + '\\Desktop');
+    for (const d of ['D:', 'C:']) add(d + '/', d + '\\');
+  }
+  add('home', os.homedir());
+  return out;
+}
+function isAllowedBrowsePath(p) {
+  const r = path.resolve(p);
+  if (r.indexOf('\0') >= 0) return false;
+  return browseRoots().some(function (root) {
+    return r === root || r.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+  });
+}
+function chapterFilesIn(dir) {
+  try {
+    return fs.readdirSync(dir)
+      .filter(function (f) { return /\.(md|txt)$/i.test(f); })
+      .map(function (f) {
+        const st = fs.statSync(path.join(dir, f));
+        return { name: f, size: st.size, mtimeMs: st.mtimeMs };
+      }).sort(function (a, b) { return a.name.localeCompare(b.name); });
+  } catch (e) { return []; }
+}
+function browseDir(target) {
+  const requested = path.resolve(String(target || '').trim());
+  if (!isAllowedBrowsePath(requested)) {
+    return { ok: false, message: 'path outside allowed local roots: ' + requested };
+  }
+  let current = requested;
+  let warning = '';
+  if (!fs.existsSync(current) || !fs.statSync(current).isDirectory()) {
+    /* Never leave the folder browser blank: fall back to the nearest existing
+     * parent (or a quick root) and tell the user which path was missing. */
+    warning = 'directory not found: ' + requested;
+    const fallbacks = [path.dirname(current)].concat(quickRoots().map(function (r) { return r.path; }));
+    current = fallbacks.find(function (p) {
+      try { return isAllowedBrowsePath(p) && fs.existsSync(p) && fs.statSync(p).isDirectory(); }
+      catch (e) { return false; }
+    }) || '';
+    if (!current) return { ok: false, message: warning };
+  }
+  let entries = [];
+  try { entries = fs.readdirSync(current, { withFileTypes: true }); }
+  catch (e) { return { ok: false, message: 'cannot read directory: ' + current + ' (' + e.message + ')' }; }
+  const dirs = [], files = [];
+  for (const e of entries) {
+    const nm = e.name;
+    if (nm.startsWith('.') || SKIP_DIR_NAMES.has(nm)) continue;
+    if (e.isDirectory()) dirs.push({ name: nm, path: path.join(current, nm) });
+    else if (e.isFile() && /\.(md|txt)$/i.test(nm)) {
+      const st = fs.statSync(path.join(current, nm));
+      files.push({ name: nm, size: st.size, mtimeMs: st.mtimeMs });
+    }
+  }
+  dirs.sort(function (a, b) { return a.name.localeCompare(b.name); });
+  files.sort(function (a, b) { return a.name.localeCompare(b.name); });
+  const parent = path.dirname(current);
+  return {
+    ok: true, current: current, requested: requested, warning: warning,
+    parent: (parent !== current && isAllowedBrowsePath(parent)) ? parent : '',
+    roots: quickRoots(),
+    dirs: dirs.slice(0, 400), files: files.slice(0, 400),
+    chapterCount: files.length,
+    truncated: dirs.length > 400 || files.length > 400
+  };
+}
+function candidateRoots(cfg) {
+  const out = [];
+  const add = function (p) {
+    if (!p) return;
+    const r = path.resolve(p);
+    try { if (fs.existsSync(r) && out.indexOf(r) < 0) out.push(r); } catch (e) { /* ignore */ }
+  };
+  try {
+    const cur = localPath((cfg && cfg.chapter_dir) || '');
+    if (fs.existsSync(cur)) { add(cur); add(path.dirname(cur)); }
+  } catch (e) { /* ignore */ }
+  add(__dirname);
+  add(path.dirname(__dirname));
+  add(os.homedir());
+  add(path.join(os.homedir(), 'Desktop'));
+  add(path.join(os.homedir(), 'Documents'));
+  add(path.join(os.homedir(), 'Downloads'));
+  for (const r of browseRoots()) add(r);
+  if (process.platform === 'win32') {
+    for (const d of ['C:', 'D:', 'E:', 'F:']) add(d + '\\Desktop');
+  }
+  return out;
+}
+function resolveChapterDirByName(name, pickedFiles, cfg) {
+  const target = String(name || '').trim();
+  if (!target || target === '.' || target === '..') return { ok: false, matches: [] };
+  const base = path.basename(target);
+  const wanted = Array.isArray(pickedFiles) ? pickedFiles : [];
+  const wantedNames = new Set(wanted.map(function (f) { return String((f && f.name) || f || ''); }).filter(Boolean));
+  const wantedSizes = new Map();
+  for (const f of wanted) {
+    if (f && f.name && typeof f.size === 'number') wantedSizes.set(f.name, f.size);
+  }
+  const seen = new Set(), matches = [];
+  const queue = candidateRoots(cfg).map(function (r) { return { dir: r, depth: 0 }; });
+  let visited = 0;
+  while (queue.length && visited < 3000) {
+    const item = queue.shift();
+    visited++;
+    if (seen.has(item.dir)) continue;
+    seen.add(item.dir);
+    if (path.basename(item.dir).toLowerCase() === base.toLowerCase()) {
+      const found = chapterFilesIn(item.dir);
+      const byName = new Map(found.map(function (f) { return [f.name, f]; }));
+      let score = 0;
+      if (wantedNames.size) {
+        for (const wn of wantedNames) {
+          if (byName.has(wn)) {
+            score += 10;
+            const ws = wantedSizes.get(wn);
+            if (typeof ws === 'number' && byName.get(wn).size === ws) score += 5;
+          }
+        }
+      } else score = found.length > 0 ? Math.min(found.length, 20) : 0;
+      if (score > 0) matches.push({ path: item.dir, score: score, chapterCount: found.length });
+    }
+    if (item.depth >= 3) continue;
+    let children = [];
+    try { children = fs.readdirSync(item.dir, { withFileTypes: true }); } catch (e) { continue; }
+    for (const e of children) {
+      if (!e.isDirectory() || e.name.startsWith('.') || SKIP_DIR_NAMES.has(e.name)) continue;
+      queue.push({ dir: path.join(item.dir, e.name), depth: item.depth + 1 });
+    }
+  }
+  matches.sort(function (a, b) { return b.score - a.score || b.chapterCount - a.chapterCount; });
+  return { ok: matches.length > 0, matches: matches.slice(0, 10) };
+}
+function resolveConfigChapterDir(raw, cfg) {
+  const val = String(raw || '').trim();
+  if (!val) return { ok: true, value: cfg.chapter_dir || '' };
+  let candidate;
+  try { candidate = path.resolve(localPath(val)); }
+  catch (e) { return { ok: false, message: 'invalid chapterDir: ' + val }; }
+  if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+    return { ok: true, value: candidate };
+  }
+  if (!path.isAbsolute(val)) {
+    const found = resolveChapterDirByName(path.basename(val), [], cfg);
+    if (found.matches.length === 1) return { ok: true, value: found.matches[0].path, resolved: true };
+    if (found.matches.length > 1) {
+      return { ok: false, message: 'ambiguous chapterDir "' + path.basename(val) + '": '
+        + found.matches.slice(0, 5).map(function (m) { return m.path; }).join(' | ')
+        + '; pick one in the folder browser' };
+    }
+  }
+  return { ok: false, message: 'chapterDirMissing: ' + candidate
+    + '; pick an existing chapter directory in the folder browser' };
+}
+
 /* Publish scripts read extracted/<name>.txt for the chapter body. Always sync
  * those files with the ACTIVE chapter report so switching chapter_dir can never
  * leave stale bodies (or chapters from a previous directory) behind. */
 function syncExtractedBodies(report, cfg) {
   if (MOCK || !report || !Array.isArray(report.chapters)) return;
   const outDir = localPath(cfg.extract_dir || './extracted');
+  const chapterDir = report.chapterDir ? path.resolve(report.chapterDir) : '';
   const wanted = new Set();
   for (const c of report.chapters) {
-    if (!c || !c.filename || typeof c.body !== 'string' || !c.body.trim()) continue;
+    if (!c || !c.filename) continue;
+    let body = typeof c.body === 'string' ? c.body : '';
+    if (!body.trim() && chapterDir) {
+      /* Marker-format reports carry body; simple-format reports omit it. Derive
+       * the same title-less plain body from the read-only source chapter. */
+      try {
+        const lines = fs.readFileSync(
+          path.join(chapterDir, path.basename(c.filename)), 'utf8').split(/\r?\n/);
+        let start = 0;
+        while (start < lines.length && !lines[start].trim()) start++;
+        body = lines.slice(start + 1).join('\n');
+      } catch (e) { /* unreadable source: skip */ }
+    }
+    if (!body.trim()) continue;
     const name = path.basename(c.filename, path.extname(c.filename)) + '.txt';
     wanted.add(name);
     const file = path.join(outDir, name);
-    const content = c.body.replace(/\s+$/, '') + '\n';
+    const content = body.replace(/\s+$/, '') + '\n';
     try {
       fs.mkdirSync(outDir, { recursive: true });
       const prev = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
@@ -51,20 +257,39 @@ function syncExtractedBodies(report, cfg) {
   } catch (e) { /* outDir may not exist */ }
 }
 
+/* Fingerprint chapter files in a directory so cached reports and extracted
+ * bodies are rebuilt whenever a source file is edited, added or removed. */
+function dirSignature(dir) {
+  try {
+    if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return '';
+    const items = [];
+    for (const f of fs.readdirSync(dir)) {
+      if (!/\.(md|txt)$/i.test(f)) continue;
+      const st = fs.statSync(path.join(dir, f));
+      if (!st.isFile()) continue;
+      items.push(f + ':' + st.size + ':' + st.mtimeMs);
+    }
+    return crypto.createHash('sha1').update(items.sort().join('|')).digest('hex');
+  } catch (e) { return ''; }
+}
+
 /* Auto-generate extracted/report.json from the configured chapter directory so a
  * fresh clone works in the panel without a separate manual extraction step.
  * preflight.mjs emits its JSON report to stdout even when validation fails.
- * A cached report is only trusted when its chapterDir matches the active one. */
+ * A report is only trusted when both chapterDir and the source-file signature
+ * match the active directory, so edited chapters are never published stale. */
 const REPORT_CACHE = new Map();
 function invalidateReportCache() { REPORT_CACHE.clear(); }
 function reportFor(cfg, reportPath) {
   const dir = localPath(cfg.chapter_dir || './sample-chapters');
   const dirExists = fs.existsSync(dir) && fs.statSync(dir).isDirectory();
-  const key = reportPath + '|' + dir;
+  const sig = dirExists ? dirSignature(dir) : '';
+  const key = reportPath + '|' + dir + '|' + sig;
   try {
     const existing = jread(reportPath);
     if (existing && Array.isArray(existing.chapters) && existing.chapterDir
-      && path.resolve(existing.chapterDir) === path.resolve(dir)) {
+      && path.resolve(existing.chapterDir) === path.resolve(dir)
+      && sig && existing.dirSignature === sig) {
       syncExtractedBodies(existing, cfg);
       return existing;
     }
@@ -85,6 +310,7 @@ function reportFor(cfg, reportPath) {
       try { report = JSON.parse(String((e && e.stdout) || '')); }
       catch (e2) { report = { chapters: [], warning: 'preflight failed: ' + String((e && e.message) || e) }; }
     }
+    report.dirSignature = sig;
     if (!MOCK && Array.isArray(report.chapters)) {
       try { jwrite(reportPath, report); } catch (e) { /* best effort */ }
       syncExtractedBodies(report, cfg);
@@ -121,15 +347,19 @@ function fill(tpl, vars) {
 }
 
 /* ---------- runtime paths: mock uses a temp copy, never touches real files ---------- */
-const realConfigPath = fs.existsSync(path.join(__dirname, 'config.json'))
-  ? path.join(__dirname, 'config.json')
+const realWritableConfigPath = path.join(__dirname, 'config.json');
+const realConfigPath = fs.existsSync(realWritableConfigPath)
+  ? realWritableConfigPath
   : path.join(__dirname, 'config.example.json');
-const seedCfg = jread(realConfigPath);
+let seedCfg = {};
+try { seedCfg = jread(realConfigPath); }
+catch (e) { console.error('cannot load config: ' + e.message); process.exit(1); }
 const mockDir = path.join(os.tmpdir(), 'fanqie-mock-panel');
 fs.mkdirSync(mockDir, { recursive: true });
 
 const R = {
-  configPath: MOCK ? path.join(mockDir, 'config.json') : realConfigPath,
+  /* Never write runtime chrome_path / settings back into the public template. */
+  configPath: MOCK ? path.join(mockDir, 'config.json') : realWritableConfigPath,
   sessionPath: localPath(seedCfg.session_file || './publish-session.json'),
   progressPath: localPath(seedCfg.progress_file || './publish-progress.json'),
   reportPath: localPath(seedCfg.report_file || './extracted/report.json'),
@@ -146,7 +376,35 @@ if (MOCK) {
   try { fs.unlinkSync(R.sessionPath); } catch (e) { /* no session yet */ }
 }
 
-function getCfg() { return jread(R.configPath); }
+/* Before first save, fall back to the sanitized example template in memory so
+ * a fresh clone can start without config.json and never mutates the template. */
+/* Fill unreplaced BOOK_ID placeholders from the configured book_id so the
+ * chapter_list check never queries a literal REPLACE_WITH_BOOK_ID endpoint. */
+function materializeBookPlaceholders(cfg) {
+  const id = String((cfg && cfg.book_id) || '');
+  if (/^\d{10,}$/.test(id)) {
+    for (const key of ['chapter_list_endpoint', 'book_url']) {
+      if (typeof cfg[key] === 'string' && cfg[key].indexOf('REPLACE_WITH_BOOK_ID') >= 0) {
+        cfg[key] = cfg[key].split('REPLACE_WITH_BOOK_ID').join(id);
+      }
+    }
+  }
+  return cfg;
+}
+function getCfg() {
+  const c = fs.existsSync(R.configPath)
+    ? jread(R.configPath)
+    : JSON.parse(JSON.stringify(seedCfg));
+  materializeBookPlaceholders(c);
+  /* Persist the repaired URL once into a real config.json (never the template). */
+  if (fs.existsSync(R.configPath) && R.configPath !== path.join(__dirname, 'config.example.json')) {
+    const disk = jread(R.configPath);
+    if (disk.chapter_list_endpoint !== c.chapter_list_endpoint || disk.book_url !== c.book_url) {
+      saveCfg(c);
+    }
+  }
+  return c;
+}
 function saveCfg(c) { jwrite(R.configPath, c); }
 
 /* ---------- platform routing ----------
@@ -156,11 +414,17 @@ function platformOf(v) { return v === 'qidian' ? 'qidian' : 'fanqie'; }
 
 const realQidianConfigPath = path.join(__dirname, 'qidian-config.json');
 const exampleQidianConfigPath = path.join(__dirname, 'qidian-config.example.json');
-const seedQ = fs.existsSync(realQidianConfigPath)
-  ? jread(realQidianConfigPath)
-  : (fs.existsSync(exampleQidianConfigPath)
-    ? jread(exampleQidianConfigPath)
-    : { platform: 'qidian', book_url: '', cbid: '' });
+let seedQ = { platform: 'qidian', book_url: '', cbid: '' };
+try {
+  seedQ = fs.existsSync(realQidianConfigPath)
+    ? jread(realQidianConfigPath)
+    : (fs.existsSync(exampleQidianConfigPath)
+      ? jread(exampleQidianConfigPath)
+      : { platform: 'qidian', book_url: '', cbid: '' });
+} catch (e) {
+  console.error('cannot load qidian config, falling back to example: ' + e.message);
+  try { seedQ = jread(exampleQidianConfigPath); } catch (e2) { /* keep empty seed */ }
+}
 const mockQDir = path.join(mockDir, 'qidian');
 fs.mkdirSync(mockQDir, { recursive: true });
 const RQ = {
@@ -214,17 +478,23 @@ function detectChrome(cfg, getter, saver) {
   const envPath = process.env.FANQIE_CHROME_PATH || '';
   if (envPath) return { path: envPath, source: 'env', exists: fs.existsSync(envPath) };
   const configured = cfg.chrome_path || cfg.chromePath || '';
-  if (configured) return { path: configured, source: 'config', exists: fs.existsSync(configured) };
+  if (configured && fs.existsSync(configured)) {
+    return { path: configured, source: 'config', exists: true };
+  }
+  /* A stale or non-existent configured path must not block auto-detection. */
   for (const c of CHROME_CANDIDATES) {
     if (fs.existsSync(c)) {
-      const fresh = readCfg();
-      if (!fresh.chrome_path && !fresh.chromePath) {
-        fresh.chrome_path = c;
-        writeCfg(fresh);
-      }
+      try {
+        const fresh = readCfg();
+        if (!fresh.chrome_path && !fresh.chromePath) {
+          fresh.chrome_path = c;
+          writeCfg(fresh);
+        }
+      } catch (e) { /* read-only config: detection still succeeds */ }
       return { path: c, source: 'detected', exists: true };
     }
   }
+  if (configured) return { path: configured, source: 'config', exists: false };
   return { path: '', source: 'none', exists: false };
 }
 
@@ -265,18 +535,37 @@ function sessionState(cfg) {
 /* ---------- check / resume logic ---------- */
 global.__onlineCache = MOCK ? onlineMock() : [];
 global.__onlineTotal = MOCK ? global.__onlineCache.length : 0;
+global.__onlineLoaded = MOCK;
+global.__onlineError = null;
 function onlineMock() {
   const a = [];
   for (let i = 1; i <= 12; i++) a.push(i);
   return a;
 }
+function onlineFail(reason) {
+  global.__onlineError = reason || 'online check failed';
+  global.__onlineLoaded = false;
+  return [];
+}
+function onlineOk(nos, total) {
+  global.__onlineError = null;
+  global.__onlineLoaded = true;
+  global.__onlineTotal = total == null ? nos.length : total;
+  global.__onlineCache = nos;
+  return nos;
+}
 async function refreshOnline(cfg) {
-  if (MOCK) { global.__onlineTotal = global.__onlineCache.length; return onlineMock(); }
-  const ep = cfg.chapter_list_endpoint || '';
-  if (!ep) return [];
+  global.__onlineError = null;
+  if (MOCK) {
+    return onlineOk(onlineMock());
+  }
+  const ep = materializeBookPlaceholders(cfg).chapter_list_endpoint || '';
+  if (!ep) return onlineFail('chapter_list_endpoint missing');
+  if (ep.indexOf('REPLACE_WITH_BOOK_ID') >= 0) return onlineFail('chapter_list_endpoint has unreplaced book_id placeholder');
   const sp = localPath(cfg.session_file || './publish-session.json');
-  if (!fs.existsSync(sp)) return [];
-  const s = jread(sp);
+  if (!fs.existsSync(sp)) return onlineFail('session missing');
+  let s = null;
+  try { s = jread(sp); } catch (e) { return onlineFail('session corrupt'); }
   const ctl = new AbortController();
   const timer = setTimeout(function () { ctl.abort(); }, 15000);
   try {
@@ -284,42 +573,43 @@ async function refreshOnline(cfg) {
       headers: { 'Cookie': s.cookie || '', 'X-Secsdk-Csrf-Token': s.csrfToken || '' },
       signal: ctl.signal
     });
+    if (!res.ok) return onlineFail('HTTP ' + res.status);
     const text = await res.text();
     let data = null;
-    try { data = JSON.parse(text); } catch (e) { return []; }
-    const d = (data && data.data) || {};
+    try { data = JSON.parse(text); } catch (e) { return onlineFail('invalid chapter_list response'); }
+    if (!data || typeof data !== 'object') return onlineFail('empty chapter_list response');
+    if (data.code !== undefined && data.code !== null && Number(data.code) !== 0) {
+      return onlineFail('chapter_list API error code=' + data.code +
+        (data.message ? ': ' + data.message : ''));
+    }
+    const d = data.data || {};
     const total = typeof d.total_count === 'number' ? d.total_count : null;
     const list = Array.isArray(d.item_list) ? d.item_list : null;
     if (list) {
       const nos = list.map(function (it) { return Number(it && it.index); })
         .filter(function (n) { return Number.isInteger(n) && n > 0; });
-      if (nos.length) {
-        global.__onlineTotal = total == null ? nos.length : total;
-        return nos;
-      }
+      if (nos.length) return onlineOk(nos, total);
     }
     /* Compatibility fallback: older field names / title parsing. */
-    const arr = d.chapters || d.list || (data && data.chapters) || [];
+    const arr = d.chapters || d.list || data.chapters || [];
     const fallback = [];
     for (const it of arr) {
       const t = String(it.title || it.chapterName || it.name || '');
       const m = t.match(/(\d+)/);
       if (m) fallback.push(parseInt(m[1], 10));
     }
-    if (fallback.length) {
-      global.__onlineTotal = total == null ? fallback.length : total;
-      return fallback;
-    }
+    if (fallback.length) return onlineOk(fallback, total);
     if (total != null && total > 0) {
-      global.__onlineTotal = total;
       const a = [];
       for (let i = 1; i <= total; i++) a.push(i);
-      return a;
+      return onlineOk(a, total);
     }
-    return [];
+    /* A valid response with zero published chapters is success, not failure. */
+    return onlineOk([], total);
   } catch (e) {
-    /* timeout / network / bad response: never throw to /api/check */
-    return [];
+    /* timeout / network error: surface as an explicit check failure instead
+     * of pretending the book has zero published chapters. */
+    return onlineFail(String((e && e.message) || e));
   } finally {
     clearTimeout(timer);
   }
@@ -393,6 +683,18 @@ function qidianSessionState(cfg) {
 /* result.volumes[].chapters[] -> just a count. Volume-relative chapter numbers
  * are deliberately not compared one by one; only the total is needed. */
 function parseQidianVolumes(data) {
+  /* Qidian Contentv3 returns 1000000 as the success returnCode/code; 0 only
+   * appears in synthetic fixtures. Any other code is a genuine API failure. */
+  const codes = [data && data.returnCode, data && data.code]
+    .filter(function (v) { return v !== undefined && v !== null && v !== ''; });
+  for (const c of codes) {
+    const n = Number(c);
+    if (!Number.isFinite(n) || (n !== 1000000 && n !== 0)) {
+      const msg = (data && (data.returnMsg || data.message)) || '';
+      return { error: 'chapter_list API error code=' + c + (msg ? ': ' + msg : ''),
+        count: 0, numbers: [], volumes: 0 };
+    }
+  }
   const volumes = (((data || {}).result || {}).volumes) || [];
   const numbers = [];
   let counted = 0;
@@ -424,18 +726,28 @@ function qidianOnlineFixture() {
   return parseQidianVolumes({ result: { volumes: [{ chapters: vol1 }, { chapters: vol2 }] } });
 }
 global.__qidianOnline = { count: 0, numbers: [], volumes: 0 };
+global.__qidianOnlineError = null;
+global.__qidianOnlineLoaded = MOCK;
+function qidianOnlineFail(reason) {
+  global.__qidianOnlineError = reason || 'online check failed';
+  global.__qidianOnlineLoaded = false;
+  global.__qidianOnlineLoaded = false;
+  global.__qidianOnline = { count: 0, numbers: [], volumes: 0 };
+  return global.__qidianOnline;
+}
 async function refreshQidianOnline(cfg) {
+  global.__qidianOnlineError = null;
   if (MOCK || process.env.FANQIE_TEST_QIDIAN_CHAPTERS) {
     global.__qidianOnline = qidianOnlineFixture();
+    global.__qidianOnlineLoaded = true;
     return global.__qidianOnline;
   }
   const ep = cfg.chapter_list_endpoint || '';
   const sp = localPath(cfg.session_file || './qidian-session.json');
-  if (!ep || !fs.existsSync(sp)) {
-    global.__qidianOnline = { count: 0, numbers: [], volumes: 0 };
-    return global.__qidianOnline;
-  }
-  const s = jread(sp);
+  if (!ep) return qidianOnlineFail('chapter_list_endpoint missing');
+  if (!fs.existsSync(sp)) return qidianOnlineFail('session missing');
+  let s = null;
+  try { s = jread(sp); } catch (e) { return qidianOnlineFail('session corrupt'); }
   const ctl = new AbortController();
   const timer = setTimeout(function () { ctl.abort(); }, 15000);
   try {
@@ -443,18 +755,20 @@ async function refreshQidianOnline(cfg) {
       headers: { 'Cookie': qidianCookieHeader(s) },
       signal: ctl.signal
     });
+    if (!res.ok) return qidianOnlineFail('HTTP ' + res.status);
     const text = await res.text();
     let data = null;
-    try { data = JSON.parse(text); } catch (e) {
-      global.__qidianOnline = { count: 0, numbers: [], volumes: 0 };
-      return global.__qidianOnline;
-    }
-    global.__qidianOnline = parseQidianVolumes(data);
+    try { data = JSON.parse(text); } catch (e) { return qidianOnlineFail('invalid chapter_list response'); }
+    if (!data || typeof data !== 'object') return qidianOnlineFail('empty chapter_list response');
+    const parsed = parseQidianVolumes(data);
+    if (parsed.error) return qidianOnlineFail(parsed.error);
+    global.__qidianOnline = parsed;
+    global.__qidianOnlineLoaded = true;
     return global.__qidianOnline;
   } catch (e) {
-    /* timeout / network / bad response: never throw to /api/check */
-    global.__qidianOnline = { count: 0, numbers: [], volumes: 0 };
-    return global.__qidianOnline;
+    /* timeout / network / bad response: surfaced as an explicit error so
+     * publishing cannot proceed with a fabricated zero-chapter baseline. */
+    return qidianOnlineFail(String((e && e.message) || e));
   } finally {
     clearTimeout(timer);
   }
@@ -584,8 +898,10 @@ async function setLoginViewport(page, cfg) {
   try { await page.setViewport({ width: win.width, height: win.height }); } catch (e) { /* best effort */ }
 }
 
-async function doQidianLogin(cfg) {
+async function doQidianLogin(cfg, isAborted) {
   const t = ((i18n().qidian || {}).loginErrors || {});
+  const aborted = function () { return Boolean(isAborted && isAborted()); };
+  if (aborted()) throw new Error('login-cancelled');
   const det = detectChrome(cfg);
   if (!det.path) throw new Error(t.chromeNotFound || 'chrome not found');
   if (!det.exists) throw new Error(fill(t.chromeMissing || 'chrome path missing: {path}', { path: det.path }));
@@ -606,6 +922,7 @@ async function doQidianLogin(cfg) {
     await tryClickScanTab(page);
     const deadline = Date.now() + (cfg.login_timeout_ms || 180000);
     while (Date.now() < deadline) {
+      if (aborted()) throw new Error('login-cancelled');
       let cookies = [];
       try { cookies = await page.cookies(); } catch (e) { /* window closed */ }
       const pub = cookies.find(function (c) { return c && c.name === 'pubtoken' && c.value; });
@@ -719,8 +1036,10 @@ async function tryClickScanTab(page) {
   } catch (e) { /* best effort only */ }
 }
 
-async function doPuppeteerLogin(cfg) {
+async function doPuppeteerLogin(cfg, isAborted) {
   const t = (i18n().panel || {}).loginErrors || {};
+  const aborted = function () { return Boolean(isAborted && isAborted()); };
+  if (aborted()) throw new Error('login-cancelled');
   const det = detectChrome(cfg);
   if (!det.path) throw new Error(t.chromeNotFound || 'chrome not found');
   if (!det.exists) throw new Error(fill(t.chromeMissing || 'chrome path missing: {path}', { path: det.path }));
@@ -742,6 +1061,7 @@ async function doPuppeteerLogin(cfg) {
     const deadline = Date.now() + (cfg.login_timeout_ms || 180000);
     const manageUrl = 'https://fanqienovel.com/main/writer/book-manage';
     while (Date.now() < deadline) {
+      if (aborted()) throw new Error('login-cancelled');
       const sig = await probeLoginSignals(page);
       if (sig.urlOk && sig.cookieOk) {
         if (!/\/main\/writer\/book-manage/i.test(sig.url)) {
@@ -755,6 +1075,7 @@ async function doPuppeteerLogin(cfg) {
           if (api.ok) {
             const csrfDeadline = Math.min(Date.now() + 20000, deadline);
             while (!csrf.token && Date.now() < csrfDeadline) {
+              if (aborted()) throw new Error('login-cancelled');
               await new Promise(function (r) { setTimeout(r, 500); });
             }
             if (!csrf.token) {
@@ -769,6 +1090,7 @@ async function doPuppeteerLogin(cfg) {
               } catch (e) { /* ignore */ }
               const csrfDeadline2 = Math.min(Date.now() + 10000, deadline);
               while (!csrf.token && Date.now() < csrfDeadline2) {
+                if (aborted()) throw new Error('login-cancelled');
                 await new Promise(function (r) { setTimeout(r, 500); });
               }
             }
@@ -836,6 +1158,8 @@ function statusPayload() {
     chapterDir: cfg.chapter_dir || '',
     bookUrl: cfg.book_url || '',
     bookId: cfg.book_id || '',
+    onlineLoaded: Boolean(global.__onlineLoaded),
+    onlineError: global.__onlineError || '',
     publishedCount: ck.publishedCount,
     resumeFrom: ck.resumeFrom,
     pendingCount: ck.pendingCount,
@@ -868,6 +1192,8 @@ function qidianStatusPayload() {
     cbid: cfg.cbid || '',
     bookId: cfg.cbid || '',
     volumeMode: cfg.volume_mode || 'manual',
+    onlineLoaded: Boolean(global.__qidianOnlineLoaded),
+    onlineError: global.__qidianOnlineError || '',
     publishedCount: ck.publishedCount,
     onlineVolumes: ck.onlineVolumes,
     resumeFrom: ck.resumeFrom,
@@ -888,16 +1214,32 @@ function statusPayloadFor(platform) {
 function handleQidianConfig(body) {
   const cfg = getQCfg();
   if (typeof body.chapterDir === 'string' && body.chapterDir.trim()) {
-    if (body.chapterDir.trim() !== cfg.chapter_dir) {
-      if (!MOCK) { try { fs.unlinkSync(RQ.reportPath); } catch (e) { /* ignore */ } }
-      invalidateReportCache();
+    const resolved = resolveConfigChapterDir(body.chapterDir, cfg);
+    if (!resolved.ok) {
+      const diag = dirDiagnostics(body.chapterDir);
+      return { ok: false, platform: 'qidian', chapterCount: 0, dirExists: false,
+        chapterDir: body.chapterDir.trim(), warning: resolved.message,
+        message: resolved.message, error: resolved.message };
     }
-    cfg.chapter_dir = body.chapterDir.trim();
+    cfg.chapter_dir = resolved.value;
   }
+  /* Always force a fresh report on save, even when the directory path is
+   * unchanged, so edited source chapters are visible immediately. */
+  if (!MOCK) { try { fs.unlinkSync(RQ.reportPath); } catch (e) { /* ignore */ } }
+  invalidateReportCache();
   if (typeof body.bookUrl === 'string' && body.bookUrl.trim()) {
     cfg.book_url = body.bookUrl.trim();
     const id = extractCbid(cfg.book_url);
     if (id) cfg.cbid = id;
+  }
+  /* Fill any unreplaced CBID placeholders in Qidian URLs from the parsed cbid
+   * so panel-driven publishing never navigates to a template URL. */
+  if (cfg.cbid && /^\d{10,}$/.test(String(cfg.cbid))) {
+    for (const key of ['publish_page', 'volume_manage_url', 'chapter_list_endpoint']) {
+      if (typeof cfg[key] === 'string' && cfg[key].indexOf('REPLACE_WITH_CBID') >= 0) {
+        cfg[key] = cfg[key].split('REPLACE_WITH_CBID').join(cfg.cbid);
+      }
+    }
   }
   saveQCfg(cfg);
   const report = reportFor(cfg, RQ.reportPath);
@@ -920,17 +1262,25 @@ function handleQidianConfig(body) {
 function handleConfig(body) {
   const cfg = getCfg();
   if (typeof body.chapterDir === 'string' && body.chapterDir.trim()) {
-    if (body.chapterDir.trim() !== cfg.chapter_dir) {
-      if (!MOCK) { try { fs.unlinkSync(R.reportPath); } catch (e) { /* ignore */ } }
-      invalidateReportCache();
+    const resolved = resolveConfigChapterDir(body.chapterDir, cfg);
+    if (!resolved.ok) {
+      const diag = dirDiagnostics(body.chapterDir);
+      return { ok: false, chapterCount: 0, dirExists: false,
+        chapterDir: body.chapterDir.trim(), warning: resolved.message,
+        message: resolved.message, error: resolved.message };
     }
-    cfg.chapter_dir = body.chapterDir.trim();
+    cfg.chapter_dir = resolved.value;
   }
+  /* Always force a fresh report on save, even when the directory path is
+   * unchanged, so edited source chapters are visible immediately. */
+  if (!MOCK) { try { fs.unlinkSync(R.reportPath); } catch (e) { /* ignore */ } }
+  invalidateReportCache();
   if (typeof body.bookUrl === 'string' && body.bookUrl.trim()) {
     cfg.book_url = body.bookUrl.trim();
     const id = extractBookId(cfg.book_url);
     if (id) cfg.book_id = id;
   }
+  materializeBookPlaceholders(cfg);
   saveCfg(cfg);
   const report = reportFor(cfg, R.reportPath);
   const diag = dirDiagnostics(cfg.chapter_dir);
@@ -944,49 +1294,6 @@ function handleConfig(body) {
     warning: report.warning || diag.warning || '',
     configPath: R.configPath,
     mock: MOCK
-  };
-}
-
-/* The browser's directory picker cannot expose an absolute path (File.path is
- * removed in Edge/Chrome), so let the panel send the selected chapter files
- * directly and stage them in a relative ASCII folder inside the project. */
-function handleImportChapters(body) {
-  const plat = platformOf(body.platform);
-  if (MOCK) return { ok: false, message: 'chapter import is disabled in mock mode' };
-  const raw = Array.isArray(body.files) ? body.files : [];
-  const MAX_FILES = 500;
-  const MAX_BYTES = 50 * 1024 * 1024;
-  const clean = [];
-  let total = 0;
-  for (const f of raw) {
-    const name = path.basename(String((f && f.name) || ''));
-    if (!/\.(md|txt)$/i.test(name)) continue;
-    const content = String((f && f.content) || '');
-    total += Buffer.byteLength(content, 'utf8');
-    if (total > MAX_BYTES) return { ok: false, message: 'total imported size exceeds 50MB' };
-    clean.push({ name: name, content: content });
-    if (clean.length > MAX_FILES) return { ok: false, message: 'too many chapter files (max 500)' };
-  }
-  if (!clean.length) return { ok: false, message: 'no .md/.txt chapter files found' };
-  const staging = path.join(__dirname, '.panel-selected-chapters');
-  try { fs.rmSync(staging, { recursive: true, force: true }); } catch (e) { /* best effort */ }
-  fs.mkdirSync(staging, { recursive: true });
-  for (const f of clean) fs.writeFileSync(path.join(staging, f.name), f.content, 'utf8');
-  const isQ = plat === 'qidian';
-  const cfg = isQ ? getQCfg() : getCfg();
-  const reportPath = isQ ? RQ.reportPath : R.reportPath;
-  cfg.chapter_dir = './.panel-selected-chapters';
-  try { fs.unlinkSync(reportPath); } catch (e) { /* ignore */ }
-  invalidateReportCache();
-  if (isQ) saveQCfg(cfg); else saveCfg(cfg);
-  const report = reportFor(cfg, reportPath);
-  return {
-    ok: true,
-    platform: plat,
-    chapterDir: cfg.chapter_dir,
-    chapterCount: Array.isArray(report.chapters) ? report.chapters.length : clean.length,
-    files: clean.map(function (f) { return f.name; }).sort(),
-    warning: report.warning || ''
   };
 }
 
@@ -1006,8 +1313,13 @@ async function handleQidianLogin(body) {
   }
   const cfg = getQCfg();
   const t = ((i18n().qidian || {}).loginErrors || {});
+  const cur = qidianSessionState(cfg);
+  if (cur.valid && body.force !== true) {
+    return { ok: true, platform: 'qidian', alreadyValid: true, source: cur.source,
+      message: 'session already valid; pass force=true to rescan' };
+  }
   try {
-    const s = await doQidianLogin(cfg);
+    const s = await doQidianLogin(cfg, body.__isAborted);
     jwrite(RQ.sessionPath, Object.assign(s, { obtainedAt: now() }));
     return { ok: true, platform: 'qidian', source: s.source, message: t.loginOk || 'login ok' };
   } catch (e) {
@@ -1028,8 +1340,13 @@ async function handleLogin(body) {
   }
   const cfg = getCfg();
   const t = (i18n().panel || {}).loginErrors || {};
+  const cur = sessionState(cfg);
+  if (cur.valid && body.force !== true) {
+    return { ok: true, alreadyValid: true, source: cur.source,
+      message: 'session already valid; pass force=true to rescan' };
+  }
   try {
-    const s = await doPuppeteerLogin(cfg);
+    const s = await doPuppeteerLogin(cfg, body.__isAborted);
     jwrite(localPath(cfg.session_file || './publish-session.json'),
       Object.assign(s, { obtainedAt: now() }));
     return { ok: true, source: s.source, message: t.loginOk || 'login ok' };
@@ -1043,10 +1360,13 @@ async function handleLogin(body) {
 async function handleQidianCheck(body) {
   const cfg = getQCfg();
   global.__qidianOnline = await refreshQidianOnline(cfg);
-  calibrateQProgressFromCheck(cfg);
+  const failed = Boolean(global.__qidianOnlineError);
+  if (!failed) calibrateQProgressFromCheck(cfg);
   const ck = computeQidianCheck(cfg);
   return {
-    ok: true, mock: MOCK, platform: 'qidian', cbid: cfg.cbid || '',
+    ok: !failed, onlineError: global.__qidianOnlineError || '',
+    message: global.__qidianOnlineError || '',
+    mock: MOCK, platform: 'qidian', cbid: cfg.cbid || '',
     bookUrl: cfg.book_url || '', chapterDir: cfg.chapter_dir || '',
     onlineTotal: global.__qidianOnline.count || 0,
     onlineVolumes: global.__qidianOnline.volumes || 0,
@@ -1057,9 +1377,12 @@ async function handleQidianCheck(body) {
 async function handleCheck(body) {
   const cfg = getCfg();
   global.__onlineCache = await refreshOnline(cfg);
+  const failed = Boolean(global.__onlineError);
   const ck = computeCheck(cfg);
   return {
-    ok: true, mock: MOCK, bookUrl: cfg.book_url || '', chapterDir: cfg.chapter_dir || '',
+    ok: !failed, onlineError: global.__onlineError || '',
+    message: global.__onlineError || '',
+    mock: MOCK, bookUrl: cfg.book_url || '', chapterDir: cfg.chapter_dir || '',
     onlineTotal: global.__onlineTotal || 0, ck: ck
   };
 }
@@ -1087,122 +1410,169 @@ function applyPublishResult(base, result) {
   return base;
 }
 
-async function handleQidianPublish(body) {
-  const cfg = getQCfg();
-  const count = Math.max(1, Math.min(90, parseInt(body.count, 10) || 10));
-  const confirm = body.confirm === true;
-  global.__qidianOnline = await refreshQidianOnline(cfg);
-  const ck = computeQidianCheck(cfg);
-  const selected = ck.pendingNos.slice(0, count);
-  const base = {
-    ok: true,
-    at: now(),
-    mock: MOCK,
-    platform: 'qidian',
-    cbid: cfg.cbid || '',
-    resumeFrom: ck.resumeFrom,
-    requested: count,
-    submitted: false,
-    preview: !confirm,
-    planned: selected.length,
-    chapters: selected,
-    from: selected.length ? selected[0] : null,
-    to: selected.length ? selected[selected.length - 1] : null
+/* One active publish at a time: concurrent confirms would race on the shared
+ * progress ledger and could submit the same chapter twice. */
+let publishInFlight = false;
+function busyPublishResult() {
+  const msg = 'publish already in progress; wait for the current batch to finish';
+  return {
+    ok: false, submitted: false,
+    paused: { chapterNo: null, reason: 'busy', message: msg },
+    message: msg
   };
-  if (!confirm) {
-    base.message = 'preview only: no network call, no submit';
-    return base;
+}
+
+async function handleQidianPublish(body) {
+  if (publishInFlight) return busyPublishResult();
+  publishInFlight = true;
+  try {
+    const cfg = getQCfg();
+    const count = Math.max(1, Math.min(90, parseInt(body.count, 10) || 10));
+    const confirm = body.confirm === true;
+    /* Preview is strictly offline; only a real confirm refreshes online state. */
+    if (confirm) {
+      global.__qidianOnline = await refreshQidianOnline(cfg);
+      if (global.__qidianOnlineError) {
+        const msg = 'qidian online check failed; paused to avoid duplicate submit: '
+          + global.__qidianOnlineError;
+        return {
+          ok: false, submitted: false, platform: 'qidian',
+          paused: { chapterNo: null, reason: 'online-check-failed', message: msg },
+          message: msg
+        };
+      }
+    }
+    const ck = computeQidianCheck(cfg);
+    const selected = ck.pendingNos.slice(0, count);
+    const base = {
+      ok: true,
+      at: now(),
+      mock: MOCK,
+      platform: 'qidian',
+      cbid: cfg.cbid || '',
+      resumeFrom: ck.resumeFrom,
+      requested: count,
+      submitted: false,
+      preview: !confirm,
+      planned: selected.length,
+      chapters: selected,
+      from: selected.length ? selected[0] : null,
+      to: selected.length ? selected[selected.length - 1] : null
+    };
+    if (!confirm) {
+      base.message = 'preview only: no network call, no submit';
+      return base;
+    }
+    if (MOCK) {
+      const prog = getQProgress();
+      prog.completed = Array.isArray(prog.completed) ? prog.completed : [];
+      for (const n of selected) if (prog.completed.indexOf(n) < 0) prog.completed.push(n);
+      prog.lastChapterNo = selected.length ? selected[selected.length - 1] : (prog.lastChapterNo || 0);
+      prog.updatedAt = now();
+      saveQProgress(prog);
+      const msg = ((i18n().qidian || {}).messages || {}).mockSubmit || 'mock qidian submit';
+      base.simulated = true;
+      base.submitted = false;
+      base.chapters = selected.map(function (n) {
+        return { chapterNo: n, status: 'submitted', message: 'mock only' };
+      });
+      base.results = base.chapters;
+      base.message = msg;
+      return base;
+    }
+    /* Child reads --config-file directly: materialize the fallback template and
+     * the detected Chrome path so publishing works on a fresh ZIP. */
+    detectChrome(getQCfg(), getQCfg, saveQCfg);
+    if (!fs.existsSync(RQ.configPath)) saveQCfg(getQCfg());
+    const args = [
+      path.join(__dirname, 'qidian-publish.mjs'),
+      '--confirm', '--from', String(ck.resumeFrom), '--count', String(count),
+      '--config-file', RQ.configPath,
+      '--progress-file', RQ.progressPath,
+      '--log-file', RQ.logPath
+    ];
+    /* Same real-result contract as fanqie: never claim submitted without child data. */
+    const fake = process.env.FANQIE_TEST_QIDIAN_PUBLISH_RESULT || '';
+    const result = fake ? jread(localPath(fake)) : await spawnJson(args);
+    return applyPublishResult(base, result);
+  } finally {
+    publishInFlight = false;
   }
-  if (MOCK) {
-    const prog = getQProgress();
-    prog.completed = Array.isArray(prog.completed) ? prog.completed : [];
-    for (const n of selected) if (prog.completed.indexOf(n) < 0) prog.completed.push(n);
-    prog.lastChapterNo = selected.length ? selected[selected.length - 1] : (prog.lastChapterNo || 0);
-    prog.updatedAt = now();
-    saveQProgress(prog);
-    const msg = ((i18n().qidian || {}).messages || {}).mockSubmit || 'mock qidian submit';
-    base.simulated = true;
-    base.submitted = false;
-    base.chapters = selected.map(function (n) {
-      return { chapterNo: n, status: 'submitted', message: 'mock only' };
-    });
-    base.results = base.chapters;
-    base.message = msg;
-    return base;
-  }
-  /* Child reads --config-file directly: materialize the fallback template and
-   * the detected Chrome path so publishing works on a fresh ZIP. */
-  detectChrome(getQCfg(), getQCfg, saveQCfg);
-  if (!fs.existsSync(RQ.configPath)) saveQCfg(getQCfg());
-  const args = [
-    path.join(__dirname, 'qidian-publish.mjs'),
-    '--confirm', '--from', String(ck.resumeFrom), '--count', String(count),
-    '--config-file', RQ.configPath,
-    '--progress-file', RQ.progressPath,
-    '--log-file', RQ.logPath
-  ];
-  /* Same real-result contract as fanqie: never claim submitted without child data. */
-  const fake = process.env.FANQIE_TEST_QIDIAN_PUBLISH_RESULT || '';
-  const result = fake ? jread(localPath(fake)) : await spawnJson(args);
-  return applyPublishResult(base, result);
 }
 
 async function handlePublish(body) {
-  const cfg = getCfg();
-  const count = Math.max(1, Math.min(90, parseInt(body.count, 10) || 10));
-  const confirm = body.confirm === true;
-  /* Calibrate from the read-only chapter_list total_count before publishing;
-   * local progress alone can be stale (e.g. a chapter published but recorded
-   * as failed). Mock mode keeps its fixed 12-chapter fixture. */
-  global.__onlineCache = await refreshOnline(cfg);
-  const ck = computeCheck(cfg);
-  const selected = ck.pendingNos.slice(0, count);
-  const base = {
-    ok: true,
-    at: now(),
-    mock: MOCK,
-    bookId: cfg.book_id || '',
-    resumeFrom: ck.resumeFrom,
-    requested: count,
-    submitted: false,
-    preview: !confirm,
-    planned: selected.length,
-    chapters: selected,
-    from: selected.length ? selected[0] : null,
-    to: selected.length ? selected[selected.length - 1] : null
-  };
-  if (!confirm) {
-    base.message = 'preview only: no network call, no submit';
-    return base;
+  if (publishInFlight) return busyPublishResult();
+  publishInFlight = true;
+  try {
+    const cfg = getCfg();
+    const count = Math.max(1, Math.min(90, parseInt(body.count, 10) || 10));
+    const confirm = body.confirm === true;
+    /* Calibrate from the read-only chapter_list total_count before submitting;
+     * on failure, stop instead of assuming zero chapters are online. Preview
+     * stays strictly offline with zero network calls. */
+    if (confirm) {
+      global.__onlineCache = await refreshOnline(cfg);
+      if (global.__onlineError) {
+        const msg = 'fanqie online check failed; paused to avoid duplicate submit: '
+          + global.__onlineError;
+        return {
+          ok: false, submitted: false,
+          paused: { chapterNo: null, reason: 'online-check-failed', message: msg },
+          message: msg
+        };
+      }
+    }
+    const ck = computeCheck(cfg);
+    const selected = ck.pendingNos.slice(0, count);
+    const base = {
+      ok: true,
+      at: now(),
+      mock: MOCK,
+      bookId: cfg.book_id || '',
+      resumeFrom: ck.resumeFrom,
+      requested: count,
+      submitted: false,
+      preview: !confirm,
+      planned: selected.length,
+      chapters: selected,
+      from: selected.length ? selected[0] : null,
+      to: selected.length ? selected[selected.length - 1] : null
+    };
+    if (!confirm) {
+      base.message = 'preview only: no network call, no submit';
+      return base;
+    }
+    if (MOCK) {
+      const prog = getProgress();
+      prog.completed = Array.isArray(prog.completed) ? prog.completed : [];
+      for (const n of selected) if (prog.completed.indexOf(n) < 0) prog.completed.push(n);
+      prog.lastChapterNo = selected.length ? selected[selected.length - 1] : (prog.lastChapterNo || 0);
+      prog.updatedAt = now();
+      saveProgress(prog);
+      base.simulated = true;
+      base.submitted = false;
+      base.chapters = selected.map(function (n) {
+        return { chapterNo: n, status: 'submitted', message: 'mock only' };
+      });
+      base.results = base.chapters;
+      base.message = 'mock submit: progress written to temp copy, no real chapter submitted';
+      return base;
+    }
+    const args = [
+      path.join(__dirname, 'publish.mjs'),
+      '--confirm', '--from', String(ck.resumeFrom), '--count', String(count),
+      '--progress-file', R.progressPath
+    ];
+    /* Pass the detected browser path to the MCP driver used by publish.mjs. */
+    const det = detectChrome(cfg);
+    const env = det.path ? { FANQIE_CHROME_PATH: det.path } : {};
+    /* Test hook: feed a synthetic child result without launching a browser. */
+    const fake = process.env.FANQIE_TEST_PUBLISH_RESULT || '';
+    const result = fake ? jread(localPath(fake)) : await spawnJson(args, env);
+    return applyPublishResult(base, result);
+  } finally {
+    publishInFlight = false;
   }
-  if (MOCK) {
-    const prog = getProgress();
-    prog.completed = Array.isArray(prog.completed) ? prog.completed : [];
-    for (const n of selected) if (prog.completed.indexOf(n) < 0) prog.completed.push(n);
-    prog.lastChapterNo = selected.length ? selected[selected.length - 1] : (prog.lastChapterNo || 0);
-    prog.updatedAt = now();
-    saveProgress(prog);
-    base.simulated = true;
-    base.submitted = false;
-    base.chapters = selected.map(function (n) {
-      return { chapterNo: n, status: 'submitted', message: 'mock only' };
-    });
-    base.results = base.chapters;
-    base.message = 'mock submit: progress written to temp copy, no real chapter submitted';
-    return base;
-  }
-  const args = [
-    path.join(__dirname, 'publish.mjs'),
-    '--confirm', '--from', String(ck.resumeFrom), '--count', String(count),
-    '--progress-file', R.progressPath
-  ];
-  /* Pass the detected browser path to the MCP driver used by publish.mjs. */
-  const det = detectChrome(cfg);
-  const env = det.path ? { FANQIE_CHROME_PATH: det.path } : {};
-  /* Test hook: feed a synthetic child result without launching a browser. */
-  const fake = process.env.FANQIE_TEST_PUBLISH_RESULT || '';
-  const result = fake ? jread(localPath(fake)) : await spawnJson(args, env);
-  return applyPublishResult(base, result);
 }
 
 /* ---------- http plumbing ---------- */
@@ -1233,23 +1603,31 @@ function sendFile(res, f, ct) {
 const server = http.createServer(async function (req, res) {
   const u = new URL(req.url, 'http://127.0.0.1');
   const p = u.pathname;
+  const aborted = { value: false };
+  res.on('close', function () { if (!res.writableEnded) aborted.value = true; });
+  const isAborted = function () { return aborted.value; };
   try {
     if (req.method === 'GET' && p === '/') return sendFile(res, R.panelPath, 'text/html; charset=utf-8');
     if (req.method === 'GET' && p === '/api/status') {
       return json(res, statusPayloadFor(platformOf(u.searchParams.get('platform'))));
     }
     if (req.method === 'GET' && p === '/api/i18n') return json(res, i18n());
+    if (req.method === 'GET' && p === '/api/dirs') {
+      return json(res, browseDir(u.searchParams.get('path')));
+    }
+    if (req.method === 'POST' && p === '/api/resolve-dir') {
+      const b = await readBody(req);
+      const cfg = platformOf(b.platform || u.searchParams.get('platform')) === 'qidian' ? getQCfg() : getCfg();
+      return json(res, resolveChapterDirByName(b.name, b.files, cfg));
+    }
     if (req.method === 'POST' && p === '/api/config') {
       const b = await readBody(req);
       return json(res, platformOf(b.platform || u.searchParams.get('platform')) === 'qidian'
         ? handleQidianConfig(b) : handleConfig(b));
     }
-    if (req.method === 'POST' && p === '/api/import-chapters') {
-      const b = await readBody(req);
-      return json(res, handleImportChapters(b));
-    }
     if (req.method === 'POST' && p === '/api/login') {
       const b = await readBody(req);
+      b.__isAborted = isAborted;
       return json(res, platformOf(b.platform || u.searchParams.get('platform')) === 'qidian'
         ? await handleQidianLogin(b) : await handleLogin(b));
     }

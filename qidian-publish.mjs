@@ -16,6 +16,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -43,6 +44,26 @@ function writeJson(f, o) {
   fs.mkdirSync(path.dirname(f), { recursive: true });
   fs.writeFileSync(f, JSON.stringify(o, null, 2) + '\n', 'utf8');
 }
+/* Fresh clones have no extracted/report.json until the panel runs. Generate it
+ * offline via preflight.mjs so CLI preview works out of the box. */
+function ensureReport(cfg) {
+  const rf = localPath(cfg.report_file || './extracted/report.json');
+  if (fs.existsSync(rf)) return;
+  let out = '';
+  try {
+    out = execFileSync(process.execPath, [path.join(__dirname, 'preflight.mjs')], {
+      cwd: __dirname, encoding: 'utf8'
+    });
+  } catch (e) {
+    out = String((e && e.stdout) || '');
+    if (!out) throw e;
+  }
+  let rep = null;
+  try { rep = JSON.parse(out); }
+  catch (e) { throw new Error('preflight produced invalid report'); }
+  if (rep.fatal) throw new Error('preflight failed: ' + rep.fatal);
+  writeJson(rf, rep);
+}
 function localPath(p) { return path.isAbsolute(p) ? p : path.join(__dirname, p); }
 function fill(tpl, vars) {
   let out = String(tpl || '');
@@ -51,8 +72,13 @@ function fill(tpl, vars) {
 }
 function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 function loadConfig() {
-  const f = getArg(FLAG.configFile) || path.join(__dirname, 'qidian-config.json');
-  return readJson(localPath(f));
+  const explicit = getArg(FLAG.configFile);
+  const f = explicit || path.join(__dirname, 'qidian-config.json');
+  const p = localPath(f);
+  if (!fs.existsSync(p) && !explicit) {
+    return readJson(path.join(__dirname, 'qidian-config.example.json'));
+  }
+  return readJson(p);
 }
 function volumeForChapter(volumes, no) {
   for (const v of volumes) if (no >= v.start && no <= v.end) return v;
@@ -120,9 +146,17 @@ function isBlocked(data, i18n, kind) {
 function effectiveVolumeMode(cfg) {
   return process.env.FANQIE_TEST_QIDIAN_VOLUME_MODE || cfg.volume_mode || 'manual';
 }
-/* Idempotent publish URL: never append a second hash / ccid fragment. */
+/* Idempotent publish URL: never append a second hash / ccid fragment, and
+ * never navigate to an unreplaced REPLACE_WITH_CBID template placeholder. */
 function publishUrl(cfg) {
-  const base = String((cfg && cfg.publish_page) || '');
+  let base = String((cfg && cfg.publish_page) || '');
+  const usable = function (s) { return s && s.indexOf('REPLACE_WITH_CBID') < 0; };
+  if (!usable(base)) {
+    const cbid = String((cfg && cfg.cbid) || '');
+    const m = String((cfg && cfg.book_url) || '').match(/\/CBID\/(\d{10,})/i);
+    const id = (/^\d{10,}$/.test(cbid) ? cbid : (m ? m[1] : ''));
+    if (id) base = 'https://write.qq.com/portal/booknovels/chaptertmp/CBID/' + id + '/#ccid=-1';
+  }
   if (!base) return '';
   if (base.indexOf('#') >= 0 || base.indexOf('ccid=-1') >= 0) return base;
   return base + '#ccid=-1';
@@ -306,6 +340,9 @@ function createStubPage(sc, logFile) {
         text: async function () { return JSON.stringify(pubBody); }
       };
       const isPublish = typeof predicate === 'function' && predicate(pubResp);
+      if (isPublish && scenario.publishResponseDelayMs) {
+        await sleep(scenario.publishResponseDelayMs);
+      }
       record('waitForResponse', isPublish ? 'publishChapter' : 'volumeManageSubmit');
       return isPublish ? pubResp : volResp;
     },
@@ -426,7 +463,7 @@ function createStubPage(sc, logFile) {
 async function openVolumeDialog(page, cfg, i18n, logFile) {
   const qm = ((i18n.qidian || {}).messages || {});
   const sels = volumeSelectors(cfg);
-  await page.goto(cfg.publish_page || cfg.volume_manage_url,
+  await page.goto(publishUrl(cfg) || cfg.volume_manage_url || '',
     { waitUntil: 'domcontentloaded', timeout: 30000 });
   if (/\/portal\/login|passport/i.test(String(page.url() || ''))) {
     throw new Error(qm.volumeSessionExpired || 'session expired');
@@ -678,8 +715,13 @@ async function alreadyPublishedByTitle(page, chapter, logFile) {
   try {
     const found = await page.evaluate(function (pair) {
       const txt = document.body ? document.body.innerText : '';
-      return !!(pair.title && txt.indexOf(pair.title) >= 0) ||
-        !!(pair.source && txt.indexOf(pair.source) >= 0);
+      const lines = txt.split(/\r?\n/).map(function (s) { return s.trim(); });
+      /* Exact line / line-prefix match avoids false positives from navigation
+       * or status text that merely contains the chapter title as a substring. */
+      return lines.some(function (line) {
+        return (pair.title && (line === pair.title || line.indexOf(pair.title + ' ') === 0)) ||
+          (pair.source && (line === pair.source || line.indexOf(pair.source + ' ') === 0));
+      });
     }, { title: chapter.finalTitle, source: chapter.sourceTitle });
     if (found) {
       logEvent(logFile, {
@@ -696,41 +738,115 @@ async function alreadyPublishedByTitle(page, chapter, logFile) {
   }
   return false;
 }
-/* First-time creation notice: tick the checkbox and click the dialog's own
- * primary button. Later chapters skip this entirely. */
+/* First-time creation notice (online chapters == 0): the site renders it
+ * asynchronously when the publish button is clicked. Its agree button has CSS
+ * pointer-events:none until #creationConfirm is checked, so the checkbox must
+ * be ticked first and the dialog's disappearance verified afterwards. */
 async function handleCreationNotice(page, logFile) {
   const noticeWord = '\u521b\u4f5c\u987b\u77e5';
-  let present = false;
-  try {
-    present = await page.$eval('.ui-dialog-container', function (el, word) {
-      return !!(el && el.textContent && String(el.textContent).indexOf(word) >= 0);
-    }, noticeWord);
-  } catch (e) { present = false; }
-  if (!present) return { handled: false };
-  try {
-    let checked = false;
+  const noticeSel = '.ui-dialog-container';
+  const sureSel = '.publish-form-dialog .btn-send-sure';
+  const noticePresent = async function () {
     try {
+      return await page.$eval(noticeSel, function (el, word) {
+        return !!(el && el.textContent && String(el.textContent).indexOf(word) >= 0);
+      }, noticeWord);
+    } catch (e) { return false; }
+  };
+  let present = false;
+  for (let i = 0; i < 20; i++) {
+    present = await noticePresent();
+    if (present) break;
+    try { if (await page.$(sureSel)) return { handled: false }; }
+    catch (e) { /* ignore */ }
+    await sleep(200);
+  }
+  if (!present) return { handled: false };
+  let checked = false;
+  try {
+    checked = await page.$eval('#creationConfirm', function (el) {
+      if (!el) return false;
+      if (!el.checked) el.click();
+      return !!(el.checked || el.getAttribute('aria-checked') === 'true');
+    });
+    if (!checked) {
+      try { await page.click('label[for="creationConfirm"].ui-checkbox'); }
+      catch (e) { await page.click('#creationConfirm'); }
       checked = await page.$eval('#creationConfirm', function (el) {
         return !!(el && (el.checked || el.getAttribute('aria-checked') === 'true'));
       });
-    } catch (e) { checked = false; }
-    if (!checked) await page.click('#creationConfirm');
+    }
   } catch (e) {
     logEvent(logFile, {
       at: new Date().toISOString(), kind: 'creation-check-failed',
       message: String((e && e.message) || e)
     });
   }
+  logEvent(logFile, { at: new Date().toISOString(), kind: 'creation-check', checked: checked });
+  /* Allow :checked ~ button to restore pointer-events before clicking agree. */
+  await sleep(150);
   const agree = await page.$('.ui-dialog-container button.ui-button.ui-button-primary');
   if (!agree) throw new Error('creation notice agree button missing');
   await agree.click();
-  logEvent(logFile, { at: new Date().toISOString(), kind: 'creation-agreed' });
-  return { handled: true };
+  logEvent(logFile, { at: new Date().toISOString(), kind: 'creation-agreed', checked: checked });
+  /* Never continue into confirmPublish with a blocking notice on screen. */
+  let cleared = false;
+  for (let i = 0; i < 20; i++) {
+    if (!(await noticePresent())) { cleared = true; break; }
+    try { if (await page.$(sureSel)) { cleared = true; break; } }
+    catch (e) { /* ignore */ }
+    await sleep(200);
+  }
+  if (!cleared) {
+    const err = new Error('creation-notice-still-open: agreement dialog did not close');
+    err.code = 'creation-notice-still-open';
+    throw err;
+  }
+  return { handled: true, checked: checked };
 }
-/* The real publish is the confirm dialog's btn-send-sure, not the top button. */
+/* The real publish is the confirm dialog's btn-send-sure, not the top button.
+ * The site validates title/word count asynchronously after opening the dialog;
+ * until that finishes the button has .disabled and pointer-events:none, so a
+ * click on mere DOM presence is silently swallowed by CSS. */
 async function confirmPublish(page, chapter, logFile) {
   const sureSel = '.publish-form-dialog .btn-send-sure';
   await page.waitForSelector(sureSel, { timeout: 15000 });
+  const readyFn = function (sel) {
+    const b = document.querySelector(sel);
+    if (!b) return false;
+    const st = window.getComputedStyle(b);
+    return !b.disabled &&
+      !/\bdisabled\b/.test(String(b.className)) &&
+      st.pointerEvents !== 'none' &&
+      st.visibility !== 'hidden' && st.display !== 'none' &&
+      b.getClientRects().length > 0;
+  };
+  try {
+    await page.waitForFunction(readyFn, { timeout: 12000, polling: 150 }, sureSel);
+  } catch (e) {
+    let diag = null;
+    try {
+      diag = await page.evaluate(function (sel) {
+        const b = document.querySelector(sel);
+        const d = document.querySelector('.publish-form-dialog');
+        const st = b ? window.getComputedStyle(b) : null;
+        return {
+          cls: b ? String(b.className) : null,
+          disabled: b ? !!b.disabled : null,
+          pe: st ? st.pointerEvents : null,
+          text: d ? String(d.innerText || '').replace(/\s+/g, ' ').slice(0, 400) : null
+        };
+      }, sureSel);
+    } catch (e2) { /* best effort */ }
+    logEvent(logFile, {
+      at: new Date().toISOString(), chapterNo: chapter.chapterNo,
+      kind: 'publish-confirm-not-ready', diag: diag,
+      message: String((e && e.message) || e)
+    });
+    const err = new Error('publish-confirm-not-ready: confirm button stayed disabled');
+    err.code = 'publish-confirm-not-ready';
+    throw err;
+  }
   const respPromise = page.waitForResponse(function (r) {
     return String(r.url()).indexOf('/Chapter/publishChapter') >= 0;
   }, { timeout: 15000 });
@@ -740,26 +856,41 @@ async function confirmPublish(page, chapter, logFile) {
     kind: 'publish-confirmed', selector: sureSel
   });
   let resp = null;
-  let domFallback = false;
+  const domFallback = false;
   try {
-    resp = await Promise.race([respPromise, sleep(4000).then(function () { return null; })]);
+    resp = await Promise.race([respPromise, sleep(8000).then(function () { return null; })]);
   } catch (e) {
     /* handled below as no response */
   }
   if (!resp) {
-    domFallback = true;
+    /* A slow response must never trigger a second click: on Qidian a duplicate
+     * submit cannot be undone, and a still-open dialog is not proof that the
+     * first click failed. Pause with an explicit error for human review. */
+    let stillOpen = true;
+    let ccidChanged = false;
+    let dialogs = [];
+    try { stillOpen = Boolean(await page.$(sureSel)); } catch (e) { /* unknown */ }
+    try { ccidChanged = /#ccid=\d+/.test(String(page.url() || '')); } catch (e) { /* unknown */ }
+    try {
+      dialogs = await page.evaluate(function () {
+        const out = [];
+        document.querySelectorAll('.publish-form-dialog, .ui-dialog-container, .nu_dialog_wrap').forEach(function (el) {
+          const st = window.getComputedStyle(el);
+          if (st.display === 'none' || st.visibility === 'hidden') return;
+          const t = String(el.innerText || '').replace(/\s+/g, ' ').trim();
+          if (t) out.push(t.slice(0, 300));
+        });
+        return out;
+      });
+    } catch (e) { /* best effort */ }
     logEvent(logFile, {
       at: new Date().toISOString(), chapterNo: chapter.chapterNo,
-      kind: 'publish-click-fallback', selector: sureSel
+      kind: 'publish-no-response', stillOpen: stillOpen, ccidChanged: ccidChanged,
+      dialogs: dialogs
     });
-    try {
-      await page.$eval(sureSel, function (el) { el.click(); });
-      resp = await respPromise;
-    } catch (e) {
-      const err = new Error('publish-no-response: ' + String((e && e.message) || e));
-      err.code = 'publish-no-response';
-      throw err;
-    }
+    const err = new Error('publish-no-response: no publishChapter response after first click');
+    err.code = 'publish-no-response';
+    throw err;
   }
   let body = null;
   try { body = await resp.json(); }
@@ -891,7 +1022,7 @@ function onlinePublishedNos(data) {
     return Number.isInteger(n) && n > 0;
   }).sort(function (a, b) { return a - b; });
 }
-async function calibrateProgress(cfg, sessionFile, progress, progressFile, logFile) {
+async function calibrateProgress(cfg, sessionFile, progress, progressFile, logFile, maxLocal) {
   const before = Array.isArray(progress.completed) ? progress.completed.slice() : [];
   try {
     const data = await fetchOnlineProgress(cfg, sessionFile);
@@ -901,7 +1032,9 @@ async function calibrateProgress(cfg, sessionFile, progress, progressFile, logFi
     const after = online.slice().sort(function (a, b) { return a - b; });
     const maxNo = after.length ? after[after.length - 1] : 0;
     const contiguous = after.every(function (n, i) { return n === i + 1; });
-    if (maxNo > 90 || !contiguous) {
+    /* Bound calibration by the local chapter plan instead of a hard-coded 90,
+     * so books with more than 90 chapters can still recover progress. */
+    if (maxNo > maxLocal || !contiguous) {
       throw new Error('invalid calibrated chapter numbers: ' + after.join(','));
     }
     const failedBefore = Array.isArray(progress.failed) ? progress.failed.slice() : [];
@@ -1259,25 +1392,16 @@ async function submitQidianChapter(page, cfg, i18n, chapter, logFile) {
   const volumeMode = effectiveVolumeMode(cfg);
   const single = singleVolumeMode(cfg);
   if (single) {
-    try {
-      await waitForPublishModel(page, cfg, i18n);
-    } catch (e) {
-      return {
-        ok: false, status: 'page-not-ready',
-        data: {
-          code: 'page-not-ready', message: String((e && e.message) || e),
-          stack: String((e && e.stack) || '')
-        }
-      };
-    }
-    const vol = await defaultVolumeOk(page, cfg, i18n);
-    if (!vol.ok) {
-      const status = vol.notReady ? 'page-not-ready' : 'volume-mismatch';
-      return {
-        ok: false, status: status,
-        data: { code: status, message: vol.message }
-      };
-    }
+    /* Single-volume mode always publishes into the volume already selected by
+     * the editor (the default volume). Never wait for or match a.volume-list /
+     * _model.publishVolumeList: the current Qidian editor does not always render
+     * a volume indicator, so that check used to abort valid publish pages with
+     * page-not-ready. The title/body selectors below are the real readiness
+     * signal, and setField() already waits for them. */
+    logEvent(logFile, {
+      at: new Date().toISOString(), chapterNo: chapter.chapterNo,
+      kind: 'default-volume-direct', volumeMatched: false
+    });
   } else if (chapter.volumeName) {
     const norm = normalizeVolumeName(chapter.volumeName);
     const findOnPage = function (pair) {
@@ -1421,11 +1545,14 @@ async function submitQidianChapter(page, cfg, i18n, chapter, logFile) {
   };
 }
 
-function dryRunReport(cfg, i18n, plan, progress, state) {
+function dryRunReport(cfg, i18n, plan, progress, state, fromNo, countLimit) {
   const q = i18n.qidian || {};
   const done = doneNumbers(progress);
-  const pending = plan.chapters.filter(function (c) { return done.indexOf(c.chapterNo) < 0; });
-  const totalWords = plan.chapters.reduce(function (s, c) { return s + c.words; }, 0);
+  let scoped = plan.chapters;
+  if (fromNo > 0) scoped = scoped.filter(function (c) { return c.chapterNo >= fromNo; });
+  if (countLimit > 0) scoped = scoped.slice(0, countLimit);
+  const pending = scoped.filter(function (c) { return done.indexOf(c.chapterNo) < 0; });
+  const totalWords = scoped.reduce(function (s, c) { return s + c.words; }, 0);
   return {
     generatedAt: new Date().toISOString(),
     platform: 'qidian',
@@ -1433,6 +1560,9 @@ function dryRunReport(cfg, i18n, plan, progress, state) {
     confirm: false,
     cbid: cfg.cbid || '',
     volumeMode: effectiveVolumeMode(cfg),
+    from: scoped.length ? scoped[0].chapterNo : null,
+    to: scoped.length ? scoped[scoped.length - 1].chapterNo : null,
+    requested: countLimit > 0 ? countLimit : null,
     volumePlan: {
       mode: effectiveVolumeMode(cfg),
       needed: neededVolumeNames(pending),
@@ -1446,38 +1576,38 @@ function dryRunReport(cfg, i18n, plan, progress, state) {
     simulated: false,
     progressFile: state.progressFile,
     logFile: state.logFile,
-    summary: {
-      totalChapters: plan.chapters.length,
-      pendingChapters: pending.length,
-      completedChapters: progress.completed.length,
-      totalWords: totalWords,
-      appliedOverrides: plan.appliedOverrides
-    },
-    volumes: plan.volumes.map(function (v) {
-      return {
-        act: v.act, volumeName: v.volumeName, start: v.start, end: v.end,
-        chapterCount: plan.chapters.filter(function (c) { return c.volumeAct === v.act; }).length
-      };
-    }),
-    submitPlan: plan.chapters.map(function (c) {
-      return {
-        chapterNo: c.chapterNo,
-        relativeNo: c.relativeNo,
-        filename: c.filename,
-        originalTitle: c.sourceTitle,
-        finalTitle: c.finalTitle,
-        mapped: c.mapped,
-        volume: c.volumeName,
-        words: c.words,
-        status: done.indexOf(c.chapterNo) >= 0 ? 'completed' : 'pending'
-      };
-    }),
-    messages: [
-      ((q.messages || {}).dryRunHeader || ''),
-      ((q.messages || {}).networkNone || ''),
-      fill((q.messages || {}).summary || '', {
-        n: plan.chapters.length, p: pending.length, c: progress.completed.length, w: totalWords
+      summary: {
+        totalChapters: plan.chapters.length,
+        pendingChapters: pending.length,
+        completedChapters: progress.completed.length,
+        totalWords: totalWords,
+        appliedOverrides: plan.appliedOverrides
+      },
+      volumes: plan.volumes.map(function (v) {
+        return {
+          act: v.act, volumeName: v.volumeName, start: v.start, end: v.end,
+          chapterCount: scoped.filter(function (c) { return c.volumeAct === v.act; }).length
+        };
       }),
+      submitPlan: scoped.map(function (c) {
+        return {
+          chapterNo: c.chapterNo,
+          relativeNo: c.relativeNo,
+          filename: c.filename,
+          originalTitle: c.sourceTitle,
+          finalTitle: c.finalTitle,
+          mapped: c.mapped,
+          volume: c.volumeName,
+          words: c.words,
+          status: done.indexOf(c.chapterNo) >= 0 ? 'completed' : 'pending'
+        };
+      }),
+      messages: [
+        ((q.messages || {}).dryRunHeader || ''),
+        ((q.messages || {}).networkNone || ''),
+        fill((q.messages || {}).summary || '', {
+          n: plan.chapters.length, p: pending.length, c: progress.completed.length, w: totalWords
+        }),
       effectiveVolumeMode(cfg) === 'auto'
         ? ((q.messages || {}).volumeDryRunNote || '')
         : ((q.messages || {}).manualVolumeRequired || '')
@@ -1502,15 +1632,19 @@ function dryRunReport(cfg, i18n, plan, progress, state) {
     || cfg.session_file || './qidian-session.json');
   const state = { mode: mode, progressFile: progressFile, logFile: logFile };
 
+  ensureReport(cfg);
   const report = readJson(localPath(cfg.report_file));
   const overridesDoc = readJson(localPath(cfg.title_overrides_file));
   const volumesDoc = readJson(localPath(cfg.volume_map_file));
   const plan = buildPlan(cfg, i18n, overridesDoc, volumesDoc, report);
 
+  const fromNo = parseInt(getArg(FLAG.from) || '0', 10) || 0;
+  const countLimit = parseInt(getArg(FLAG.count) || '0', 10) || 0;
   if (dryRun) {
     const progress = fs.existsSync(progressFile)
       ? readJson(progressFile) : { completed: [], auditPending: [] };
-    process.stdout.write(JSON.stringify(dryRunReport(cfg, i18n, plan, progress, state), null, 2) + '\n');
+    const doc = dryRunReport(cfg, i18n, plan, progress, state, fromNo, countLimit);
+    process.stdout.write(JSON.stringify(doc, null, 2) + '\n');
     return;
   }
 
@@ -1540,11 +1674,12 @@ function dryRunReport(cfg, i18n, plan, progress, state) {
   }
 
   if (confirm) {
-    await calibrateProgress(cfg, sessionFile, progress, progressFile, logFile);
+    const maxLocal = plan.chapters.reduce(function (m, c) {
+      return Math.max(m, Number(c.chapterNo) || 0);
+    }, 0);
+    await calibrateProgress(cfg, sessionFile, progress, progressFile, logFile, maxLocal);
   }
   fakeRows = confirm ? loadFakeRows() : null;
-  const fromNo = parseInt(getArg(FLAG.from) || '0', 10) || 0;
-  const countLimit = parseInt(getArg(FLAG.count) || '0', 10) || 0;
   const stopAfter = parseInt(getArg(FLAG.stopAfter) || '0', 10) || 0;
   const done = doneNumbers(progress);
   let pending = plan.chapters.filter(function (c) { return done.indexOf(c.chapterNo) < 0; });
