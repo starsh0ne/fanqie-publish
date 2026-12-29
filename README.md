@@ -75,7 +75,7 @@ node server.mjs
 ## 命令行用法（可选）
 
 ```bash
-# 章节预检（示例章节应输出 summary.allPass = true）
+# 章节预检（示例章节应输出顶层 allPass = true，summary.validChapters = 3）
 node preflight.mjs
 node preflight.mjs --chapter-dir "D:/my-chapters"
 
