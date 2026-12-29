@@ -382,12 +382,16 @@ if (MOCK) {
  * chapter_list check never queries a literal REPLACE_WITH_BOOK_ID endpoint. */
 function materializeBookPlaceholders(cfg) {
   const id = String((cfg && cfg.book_id) || '');
-  if (/^\d{10,}$/.test(id)) {
-    for (const key of ['chapter_list_endpoint', 'book_url']) {
-      if (typeof cfg[key] === 'string' && cfg[key].indexOf('REPLACE_WITH_BOOK_ID') >= 0) {
-        cfg[key] = cfg[key].split('REPLACE_WITH_BOOK_ID').join(id);
-      }
+  /* All-zero and REPLACE_WITH_* values are placeholders, never a real book id. */
+  if (!/^\d{10,}$/.test(id) || /^0+$/.test(id)) return cfg;
+  for (const key of ['chapter_list_endpoint', 'book_url']) {
+    if (typeof cfg[key] !== 'string') continue;
+    let v = cfg[key].split('REPLACE_WITH_BOOK_ID').join(id);
+    if (key === 'chapter_list_endpoint') {
+      /* Repair endpoints previously seeded with an all-zero placeholder id. */
+      v = v.replace(/([?&]book_id=)0{10,}/g, '$1' + id);
     }
+    cfg[key] = v;
   }
   return cfg;
 }

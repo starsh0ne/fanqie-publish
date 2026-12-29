@@ -91,10 +91,21 @@ function sleep(ms) {
   return new Promise(function (resolve) { setTimeout(resolve, ms); });
 }
 
+function materializeBookId(cfg) {
+  const id = String((cfg && cfg.book_id) || '');
+  if (!/^\d{10,}$/.test(id) || /^0+$/.test(id)) return cfg;
+  if (typeof cfg.chapter_list_endpoint === 'string') {
+    cfg.chapter_list_endpoint = cfg.chapter_list_endpoint
+      .split('REPLACE_WITH_BOOK_ID').join(id)
+      .replace(/([?&]book_id=)0{10,}/g, '$1' + id);
+  }
+  return cfg;
+}
+
 function loadConfig() {
   let cfgPath = path.join(__dirname, 'config.json');
   if (!fs.existsSync(cfgPath)) cfgPath = path.join(__dirname, 'config.example.json');
-  return readJson(cfgPath);
+  return materializeBookId(readJson(cfgPath));
 }
 
 /* Resolve a script-relative path; Chinese dirs always come from JSON, never argv. */

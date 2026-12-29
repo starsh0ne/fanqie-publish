@@ -715,6 +715,7 @@ function get(p) { return fetch(BASE + p).then(function (r) { return r.json(); })
     console.log('PASS v1.0.5 chapter_list API error refuses publish');
 
     /* BOOK_ID placeholder in chapter_list_endpoint is auto-materialized. */
+    v5Cfg.book_id = '9876543210123456789';
     v5Cfg.chapter_list_endpoint = 'http://127.0.0.1:18770/ok3?book_id=REPLACE_WITH_BOOK_ID';
     fs.writeFileSync(path.join(TEST_RIG, 'config.json'), JSON.stringify(v5Cfg, null, 2) + '\n', 'utf8');
     const fixed = await v5Post('/api/config', { chapterDir: './sample-chapters' });
@@ -728,6 +729,27 @@ function get(p) { return fetch(BASE + p).then(function (r) { return r.json(); })
     assert.equal(ok3.ck.publishedCount, 3);
     assert.equal(ok3.ck.resumeFrom, 4);
     console.log('PASS v1.0.5 chapter_list BOOK_ID placeholder materialized');
+
+    /* Template book_id is all-zero; saving a real book URL must repair the
+     * already-materialized all-zero endpoint, not only REPLACE_WITH_BOOK_ID. */
+    const zeroCfg = JSON.parse(fs.readFileSync(path.join(TEST_RIG, 'config.json'), 'utf8'));
+    zeroCfg.book_id = '0000000000000000000';
+    zeroCfg.book_url = 'https://fanqienovel.com/main/writer/chapter-manage/0000000000000000000?type=1';
+    zeroCfg.chapter_list_endpoint = 'http://127.0.0.1:18770/ok3?book_id=0000000000000000000';
+    fs.writeFileSync(path.join(TEST_RIG, 'config.json'), JSON.stringify(zeroCfg, null, 2) + '\n', 'utf8');
+    const zeroSaved = await v5Post('/api/config', {
+      chapterDir: './sample-chapters',
+      bookUrl: 'https://fanqienovel.com/main/writer/chapter-manage/9876543210123456789?type=1'
+    });
+    assert.equal(zeroSaved.ok, true);
+    assert.equal(zeroSaved.bookId, '9876543210123456789');
+    const zeroDisk = JSON.parse(fs.readFileSync(path.join(TEST_RIG, 'config.json'), 'utf8'));
+    assert(zeroDisk.chapter_list_endpoint.indexOf('book_id=9876543210123456789') >= 0,
+      'all-zero placeholder endpoint not repaired on config save');
+    const zeroChecked = await v5Post('/api/check', {});
+    assert.equal(zeroChecked.ok, true);
+    assert.equal(zeroChecked.ck.publishedCount, 3);
+    console.log('PASS v1.0.5 all-zero placeholder endpoint materialized');
 
     /* Qidian config save materializes REPLACE_WITH_CBID in template URLs. */
     const qid = '12345678901234567';
@@ -795,6 +817,7 @@ function get(p) { return fetch(BASE + p).then(function (r) { return r.json(); })
   assert(tpl.book_url.indexOf('REPLACE_WITH_BOOK_TITLE') >= 0,
     'template book_url still carries a real book title');
   const qSrc = fs.readFileSync(path.join(TEST_RIG, 'qidian-publish.mjs'), 'utf8');
+  const pubSrc = fs.readFileSync(path.join(TEST_RIG, 'publish.mjs'), 'utf8');
   assert(qSrc.indexOf('publish-click-fallback') < 0, 'qidian still has blind second click');
   assert(qSrc.indexOf('maxNo > maxLocal') >= 0, 'qidian calibration still hard-codes 90');
   assert(qSrc.indexOf('default-volume-direct') >= 0,
@@ -803,6 +826,10 @@ function get(p) { return fetch(BASE + p).then(function (r) { return r.json(); })
     'publishUrl missing placeholder fallback');
   assert(srvSrc.indexOf('n !== 1000000 && n !== 0') >= 0,
     'parseQidianVolumes lost Qidian success code 1000000');
+  assert(srvSrc.indexOf("/^0+$/.test(id)") >= 0 &&
+    srvSrc.indexOf("([?&]book_id=)0{10,}") >= 0 &&
+    pubSrc.indexOf("([?&]book_id=)0{10,}") >= 0,
+    'all-zero placeholder endpoint repair missing');
   assert(qSrc.indexOf('creation-notice-still-open') >= 0 &&
     qSrc.indexOf('label[for="creationConfirm"]') >= 0 &&
     qSrc.indexOf('creation-check') >= 0,
